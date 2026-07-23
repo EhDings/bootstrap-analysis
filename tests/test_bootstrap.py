@@ -1,0 +1,75 @@
+import numpy as np
+import pytest
+
+from bootstrap_analysis import BootstrapData, bin_samples, covariance
+
+
+def test_bin_samples_discards_remainder() -> None:
+    samples = np.arange(10.0)
+
+    assert np.array_equal(bin_samples(samples, bin_size=3), np.array([1.0, 4.0, 7.0]))
+
+
+def test_bootstrap_from_samples_is_reproducible() -> None:
+    samples = np.arange(20.0)
+
+    first = BootstrapData.from_samples(
+        samples,
+        "ensemble-a",
+        n_bootstrap_samples=25,
+        rng=1234,
+    )
+    second = BootstrapData.from_samples(
+        samples,
+        "ensemble-a",
+        n_bootstrap_samples=25,
+        rng=1234,
+    )
+
+    assert first == second
+    assert first.n_bootstrap_samples == 25
+    assert first.mean == pytest.approx(9.5)
+
+
+def test_bootstrap_data_supports_numpy_array_values() -> None:
+    mean = np.array([1.0, 2.0])
+    replicas = np.array([[0.9, 2.1], [1.1, 1.9], [1.0, 2.0]])
+    data = BootstrapData(mean, replicas, 1, "ensemble-a")
+
+    transformed = np.exp(data + np.array([1.0, -1.0]))
+
+    assert isinstance(transformed, BootstrapData)
+    assert np.allclose(transformed.mean, np.exp([2.0, 1.0]))
+    assert transformed.bootstrap_samples.shape == (3, 2)
+    assert np.all(np.isfinite(transformed))
+
+
+def test_direct_arithmetic_between_disjoint_sample_sets_is_rejected() -> None:
+    left = BootstrapData(1.0, np.array([0.9, 1.0, 1.1]), 1, "ensemble-a")
+    right = BootstrapData(2.0, np.array([1.9, 2.0, 2.1]), 1, "ensemble-b")
+
+    with pytest.raises(ValueError, match="common sample space"):
+        _ = left + right
+
+
+def test_union_sample_space_can_be_combined_with_constituent_sample_set() -> None:
+    fit_parameter = BootstrapData(
+        1.0,
+        np.array([0.9, 1.0, 1.1]),
+        1,
+        ("ensemble-a", "ensemble-b"),
+    )
+    ensemble_data = BootstrapData(2.0, np.array([1.9, 2.0, 2.1]), 1, "ensemble-a")
+
+    shifted = ensemble_data - fit_parameter
+
+    assert shifted.sample_set_ids == ("ensemble-a", "ensemble-b")
+    assert shifted.mean == pytest.approx(1.0)
+    assert np.allclose(shifted.bootstrap_samples, np.array([1.0, 1.0, 1.0]))
+
+
+def test_covariance_between_disjoint_sample_sets_is_zero() -> None:
+    left = BootstrapData(1.0, np.array([0.9, 1.0, 1.1]), 1, "ensemble-a")
+    right = BootstrapData(2.0, np.array([1.8, 2.0, 2.2]), 1, "ensemble-b")
+
+    assert covariance(left, right) == 0.0

@@ -1,0 +1,292 @@
+"""Chi-square residual functors."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+
+from bootstrap_analysis.priors import GaussianPriors
+
+
+Ansatz = Callable[[Sequence[float] | np.ndarray, Any], float | np.ndarray]
+
+
+@dataclass
+class UncorrelatedChi2Residuals:
+    """Whitened residuals using only pointwise variances."""
+
+    ansatz: Ansatz
+    coordinates: np.ndarray
+    center_values: np.ndarray
+    inverse_variances: np.ndarray
+    n_parameters: int
+    parameter_labels: Mapping[int, object] | None = None
+    priors: GaussianPriors | None = None
+    t1: float | int | None = None
+    t2: float | int | None = None
+
+    def __post_init__(self) -> None:
+        self.coordinates = np.asarray(self.coordinates)
+        self.center_values = np.asarray(self.center_values, dtype=float)
+        self.inverse_variances = np.asarray(self.inverse_variances, dtype=float)
+        _validate_fit_arrays(self.center_values, self.inverse_variances)
+        _validate_n_parameters(self.n_parameters)
+        if self.t1 is None:
+            self.t1 = float(np.min(self.coordinates))
+        if self.t2 is None:
+            self.t2 = float(np.max(self.coordinates))
+
+    @property
+    def n_data_points(self) -> int:
+        return self.center_values.size
+
+    @property
+    def n_priors(self) -> int:
+        return 0 if self.priors is None else self.priors.n_priors
+
+    @property
+    def n_degrees_of_freedom(self) -> int:
+        return self.n_data_points + self.n_priors - self.n_parameters
+
+    def __call__(self, parameters: Sequence[float] | np.ndarray) -> np.ndarray:
+        residuals = (
+            np.asarray(self.ansatz(parameters, self.coordinates), dtype=float)
+            - self.center_values
+        ).reshape(-1)
+        residuals = residuals * np.sqrt(self.inverse_variances).reshape(-1)
+        return _append_prior_residuals(residuals, self.priors, parameters)
+
+
+@dataclass
+class CorrelatedChi2Residuals:
+    """Whitened residuals using an inverse Cholesky covariance factor."""
+
+    ansatz: Ansatz
+    coordinates: np.ndarray
+    center_values: np.ndarray
+    inverse_cholesky_covariance: np.ndarray
+    n_parameters: int
+    parameter_labels: Mapping[int, object] | None = None
+    priors: GaussianPriors | None = None
+    t1: float | int | None = None
+    t2: float | int | None = None
+
+    def __post_init__(self) -> None:
+        self.coordinates = np.asarray(self.coordinates)
+        self.center_values = np.asarray(self.center_values, dtype=float).reshape(-1)
+        self.inverse_cholesky_covariance = np.asarray(
+            self.inverse_cholesky_covariance,
+            dtype=float,
+        )
+        _validate_inverse_cholesky(
+            self.inverse_cholesky_covariance,
+            self.center_values.size,
+        )
+        _validate_n_parameters(self.n_parameters)
+        if self.t1 is None:
+            self.t1 = float(np.min(self.coordinates))
+        if self.t2 is None:
+            self.t2 = float(np.max(self.coordinates))
+
+    @property
+    def n_data_points(self) -> int:
+        return self.center_values.size
+
+    @property
+    def n_priors(self) -> int:
+        return 0 if self.priors is None else self.priors.n_priors
+
+    @property
+    def n_degrees_of_freedom(self) -> int:
+        return self.n_data_points + self.n_priors - self.n_parameters
+
+    def __call__(self, parameters: Sequence[float] | np.ndarray) -> np.ndarray:
+        residuals = (
+            np.asarray(self.ansatz(parameters, self.coordinates), dtype=float).reshape(-1)
+            - self.center_values
+        )
+        residuals = self.inverse_cholesky_covariance @ residuals
+        return _append_prior_residuals(residuals, self.priors, parameters)
+
+
+@dataclass
+class CombinedUncorrelatedChi2Residuals:
+    """Uncorrelated residuals for a combined fit over several data sets."""
+
+    ansaetze: Mapping[object, Ansatz]
+    coordinates: Mapping[object, np.ndarray]
+    center_values: Mapping[object, np.ndarray]
+    inverse_variances: Mapping[object, np.ndarray]
+    n_parameters: int
+    parameter_labels: Mapping[int, object] | None = None
+    priors: GaussianPriors | None = None
+
+    def __post_init__(self) -> None:
+        _validate_mapping_keys(self.ansaetze, self.coordinates, self.center_values)
+        _validate_mapping_keys(self.ansaetze, self.inverse_variances)
+        _validate_n_parameters(self.n_parameters)
+
+    @property
+    def n_data_points(self) -> int:
+        return sum(np.asarray(values).size for values in self.center_values.values())
+
+    @property
+    def n_priors(self) -> int:
+        return 0 if self.priors is None else self.priors.n_priors
+
+    @property
+    def n_degrees_of_freedom(self) -> int:
+        return self.n_data_points + self.n_priors - self.n_parameters
+
+    def __call__(self, parameters: Sequence[float] | np.ndarray) -> np.ndarray:
+        residuals = []
+        for key, ansatz in self.ansaetze.items():
+            center_values = np.asarray(self.center_values[key], dtype=float).reshape(-1)
+            inverse_variances = np.asarray(
+                self.inverse_variances[key],
+                dtype=float,
+            ).reshape(-1)
+            _validate_fit_arrays(center_values, inverse_variances)
+            values = np.asarray(
+                ansatz(parameters, self.coordinates[key]),
+                dtype=float,
+            ).reshape(-1)
+            residuals.append((values - center_values) * np.sqrt(inverse_variances))
+        return _append_prior_residuals(np.concatenate(residuals), self.priors, parameters)
+
+
+@dataclass
+class CombinedCorrelatedChi2Residuals:
+    """Block-correlated residuals for a combined fit over several data sets."""
+
+    ansaetze: Mapping[object, Ansatz]
+    coordinates: Mapping[object, np.ndarray]
+    center_values: Mapping[object, np.ndarray]
+    inverse_cholesky_covariances: Mapping[object, np.ndarray]
+    n_parameters: int
+    parameter_labels: Mapping[int, object] | None = None
+    priors: GaussianPriors | None = None
+
+    def __post_init__(self) -> None:
+        _validate_mapping_keys(self.ansaetze, self.coordinates, self.center_values)
+        _validate_mapping_keys(self.ansaetze, self.inverse_cholesky_covariances)
+        _validate_n_parameters(self.n_parameters)
+
+    @property
+    def n_data_points(self) -> int:
+        return sum(np.asarray(values).size for values in self.center_values.values())
+
+    @property
+    def n_priors(self) -> int:
+        return 0 if self.priors is None else self.priors.n_priors
+
+    @property
+    def n_degrees_of_freedom(self) -> int:
+        return self.n_data_points + self.n_priors - self.n_parameters
+
+    def __call__(self, parameters: Sequence[float] | np.ndarray) -> np.ndarray:
+        residuals = []
+        for key, ansatz in self.ansaetze.items():
+            center_values = np.asarray(self.center_values[key], dtype=float).reshape(-1)
+            inverse_cholesky = np.asarray(
+                self.inverse_cholesky_covariances[key],
+                dtype=float,
+            )
+            _validate_inverse_cholesky(inverse_cholesky, center_values.size)
+            values = np.asarray(
+                ansatz(parameters, self.coordinates[key]),
+                dtype=float,
+            ).reshape(-1)
+            residuals.append(inverse_cholesky @ (values - center_values))
+        return _append_prior_residuals(np.concatenate(residuals), self.priors, parameters)
+
+
+@dataclass(frozen=True)
+class Chi2:
+    """Scalar chi-square wrapper around a residual functor."""
+
+    residuals: (
+        UncorrelatedChi2Residuals
+        | CorrelatedChi2Residuals
+        | CombinedUncorrelatedChi2Residuals
+        | CombinedCorrelatedChi2Residuals
+    )
+
+    @property
+    def n_parameters(self) -> int:
+        return self.residuals.n_parameters
+
+    @property
+    def n_priors(self) -> int:
+        return self.residuals.n_priors
+
+    @property
+    def n_data_points(self) -> int:
+        return self.residuals.n_data_points
+
+    @property
+    def n_degrees_of_freedom(self) -> int:
+        return self.residuals.n_degrees_of_freedom
+
+    def __call__(self, parameters: Sequence[float] | np.ndarray) -> float:
+        residuals = self.residuals(parameters)
+        return float(np.dot(residuals, residuals))
+
+    def reduced_chi2(self, parameters: Sequence[float] | np.ndarray) -> float:
+        if self.n_degrees_of_freedom <= 0:
+            raise ValueError("number of degrees of freedom must be positive.")
+        return self(parameters) / self.n_degrees_of_freedom
+
+    def akaike_information_criterion(
+        self,
+        parameters: Sequence[float] | np.ndarray,
+        *,
+        subtract_data_count: bool = True,
+    ) -> float:
+        data_term = -2 * self.n_data_points if subtract_data_count else 0
+        return self(parameters) + 2 * self.n_parameters + data_term
+
+
+def _append_prior_residuals(
+    residuals: np.ndarray,
+    priors: GaussianPriors | None,
+    parameters: Sequence[float] | np.ndarray,
+) -> np.ndarray:
+    if priors is None:
+        return residuals
+    return np.concatenate([residuals, priors(parameters)])
+
+
+def _validate_fit_arrays(center_values: np.ndarray, inverse_variances: np.ndarray) -> None:
+    if center_values.shape != inverse_variances.shape:
+        raise ValueError("center_values and inverse_variances must have the same shape.")
+    if not np.all(np.isfinite(center_values)):
+        raise ValueError("center_values must be finite.")
+    if not np.all(np.isfinite(inverse_variances)):
+        raise ValueError("inverse_variances must be finite.")
+    if np.any(inverse_variances <= 0.0):
+        raise ValueError("inverse_variances must be positive.")
+
+
+def _validate_inverse_cholesky(matrix: np.ndarray, n_values: int) -> None:
+    if matrix.shape != (n_values, n_values):
+        raise ValueError("inverse Cholesky covariance has incompatible shape.")
+    if not np.all(np.isfinite(matrix)):
+        raise ValueError("inverse Cholesky covariance must be finite.")
+
+
+def _validate_n_parameters(n_parameters: int) -> None:
+    if not isinstance(n_parameters, int):
+        raise TypeError("n_parameters must be an integer.")
+    if n_parameters < 1:
+        raise ValueError("n_parameters must be positive.")
+
+
+def _validate_mapping_keys(reference: Mapping, *others: Mapping) -> None:
+    reference_keys = set(reference)
+    for values in others:
+        if set(values) != reference_keys:
+            raise ValueError("combined-fit mappings must have matching keys.")
