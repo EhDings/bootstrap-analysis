@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from enum import Enum
 
 import numpy as np
 import scipy.linalg
@@ -11,20 +11,25 @@ import scipy.linalg
 from bootstrap_analysis.bootstrap import BootstrapData
 
 
-RegularizationMethod = Literal["none", "svd_cut", "eigenvalue_floor", "average_smallest"]
+class RegularizationMethod(Enum):
+    """Supported symmetric-matrix regularization methods."""
+
+    NONE = "none"
+    SVD_CUT = "svd_cut"
+    EIGENVALUE_FLOOR = "eigenvalue_floor"
+    AVERAGE_SMALLEST = "average_smallest"
 
 
 @dataclass(frozen=True)
 class MatrixRegularization:
     """Configuration for symmetric positive-definite matrix regularization."""
 
-    method: RegularizationMethod = "none"
+    method: RegularizationMethod | str = RegularizationMethod.NONE
     threshold: float = 1.0e-12
     n_eigenvalues: int | None = None
 
     def __post_init__(self) -> None:
-        if self.method not in {"none", "svd_cut", "eigenvalue_floor", "average_smallest"}:
-            raise ValueError(f"Unknown regularization method: {self.method!r}.")
+        object.__setattr__(self, "method", RegularizationMethod(self.method))
         if self.threshold < 0.0:
             raise ValueError("regularization threshold must be non-negative.")
         if self.n_eigenvalues is not None and self.n_eigenvalues < 1:
@@ -89,74 +94,166 @@ def correlation_matrix(
 
 
 def cholesky_covariance_matrix(
-    data: list[BootstrapData] | tuple[BootstrapData, ...],
+    covariance_values: np.ndarray,
     *,
     regularization: MatrixRegularization | None = None,
     condition_number_threshold: float = 1.0e13,
-    block_labels: list[object] | tuple[object, ...] | None = None,
 ) -> np.ndarray:
-    matrix = covariance_matrix(
-        data,
-        regularization=regularization,
-        block_labels=block_labels,
-    )
+    """Return the Cholesky factor of a precomputed covariance matrix."""
+    matrix = regularize_symmetric_matrix(covariance_values, regularization)
     _validate_positive_definite_candidate(matrix, condition_number_threshold)
     return np.linalg.cholesky(matrix)
 
 
 def cholesky_correlation_matrix(
-    data: list[BootstrapData] | tuple[BootstrapData, ...],
+    correlation_values: np.ndarray,
     *,
     regularization: MatrixRegularization | None = None,
     condition_number_threshold: float = 1.0e13,
-    block_labels: list[object] | tuple[object, ...] | None = None,
 ) -> np.ndarray:
-    matrix = correlation_matrix(
-        data,
-        regularization=regularization,
-        block_labels=block_labels,
-    )
+    """Return the Cholesky factor of a precomputed correlation matrix."""
+    matrix = regularize_symmetric_matrix(correlation_values, regularization)
+    matrix = _normalize_correlation_diagonal(matrix)
     _validate_correlation_matrix(matrix, condition_number_threshold)
     return np.linalg.cholesky(matrix)
 
 
-def inverse_cholesky_covariance_matrix(
+def cholesky_covariance_matrix_from_data(
     data: list[BootstrapData] | tuple[BootstrapData, ...],
     *,
     regularization: MatrixRegularization | None = None,
     condition_number_threshold: float = 1.0e13,
     block_labels: list[object] | tuple[object, ...] | None = None,
 ) -> np.ndarray:
-    cholesky = cholesky_covariance_matrix(
-        data,
+    """Compute a covariance matrix from data and return its Cholesky factor."""
+    matrix = covariance_matrix(data, block_labels=block_labels)
+    return cholesky_covariance_matrix(
+        matrix,
         regularization=regularization,
         condition_number_threshold=condition_number_threshold,
-        block_labels=block_labels,
     )
-    return scipy.linalg.solve_triangular(
-        cholesky,
-        np.eye(cholesky.shape[0]),
-        lower=True,
+
+
+def cholesky_correlation_matrix_from_data(
+    data: list[BootstrapData] | tuple[BootstrapData, ...],
+    *,
+    regularization: MatrixRegularization | None = None,
+    condition_number_threshold: float = 1.0e13,
+    block_labels: list[object] | tuple[object, ...] | None = None,
+) -> np.ndarray:
+    """Compute a correlation matrix from data and return its Cholesky factor."""
+    matrix = correlation_matrix(data, block_labels=block_labels)
+    return cholesky_correlation_matrix(
+        matrix,
+        regularization=regularization,
+        condition_number_threshold=condition_number_threshold,
     )
+
+
+def inverse_cholesky_covariance_matrix(
+    covariance_values: np.ndarray | None = None,
+    *,
+    correlation_values: np.ndarray | None = None,
+    cholesky_covariance: np.ndarray | None = None,
+    cholesky_correlation: np.ndarray | None = None,
+    uncertainties: np.ndarray | None = None,
+    regularization: MatrixRegularization | None = None,
+    condition_number_threshold: float = 1.0e13,
+) -> np.ndarray:
+    """Return inverse Cholesky covariance whitening matrix."""
+    if covariance_values is not None:
+        _require_no_cholesky_inputs(
+            correlation_values,
+            cholesky_covariance,
+            cholesky_correlation,
+            uncertainties,
+        )
+        correlation_values, uncertainties = _covariance_to_correlation(
+            covariance_values
+        )
+        cholesky_correlation = cholesky_correlation_matrix(
+            correlation_values,
+            regularization=regularization,
+            condition_number_threshold=condition_number_threshold,
+        )
+        return _solve_covariance_whitening(cholesky_correlation, uncertainties)
+    if correlation_values is not None:
+        if cholesky_covariance is not None or cholesky_correlation is not None:
+            raise ValueError(
+                "correlation_values cannot be combined with Cholesky inputs."
+            )
+        uncertainties = _validate_uncertainties(uncertainties)
+        cholesky_correlation = cholesky_correlation_matrix(
+            correlation_values,
+            regularization=regularization,
+            condition_number_threshold=condition_number_threshold,
+        )
+        return _solve_covariance_whitening(cholesky_correlation, uncertainties)
+    if cholesky_covariance is not None:
+        if cholesky_correlation is not None or uncertainties is not None:
+            raise ValueError(
+                "cholesky_covariance cannot be combined with correlation inputs."
+            )
+        return _invert_lower_triangular(cholesky_covariance)
+    if cholesky_correlation is not None:
+        uncertainties = _validate_uncertainties(uncertainties)
+        return _solve_covariance_whitening(cholesky_correlation, uncertainties)
+    raise ValueError("Specify covariance_values or a Cholesky factor.")
 
 
 def inverse_cholesky_correlation_matrix(
+    correlation_values: np.ndarray | None = None,
+    *,
+    cholesky_correlation: np.ndarray | None = None,
+    regularization: MatrixRegularization | None = None,
+    condition_number_threshold: float = 1.0e13,
+) -> np.ndarray:
+    """Return inverse Cholesky correlation whitening matrix."""
+    if correlation_values is not None:
+        if cholesky_correlation is not None:
+            raise ValueError(
+                "Specify either correlation_values or cholesky_correlation, not both."
+            )
+        cholesky = cholesky_correlation_matrix(
+            correlation_values,
+            regularization=regularization,
+            condition_number_threshold=condition_number_threshold,
+        )
+        return _invert_lower_triangular(cholesky)
+    if cholesky_correlation is not None:
+        return _invert_lower_triangular(cholesky_correlation)
+    raise ValueError("Specify correlation_values or cholesky_correlation.")
+
+
+def inverse_cholesky_covariance_matrix_from_data(
     data: list[BootstrapData] | tuple[BootstrapData, ...],
     *,
     regularization: MatrixRegularization | None = None,
     condition_number_threshold: float = 1.0e13,
     block_labels: list[object] | tuple[object, ...] | None = None,
 ) -> np.ndarray:
-    cholesky = cholesky_correlation_matrix(
-        data,
+    """Compute data covariance and return its inverse Cholesky factor."""
+    matrix = covariance_matrix(data, block_labels=block_labels)
+    return inverse_cholesky_covariance_matrix(
+        matrix,
         regularization=regularization,
         condition_number_threshold=condition_number_threshold,
-        block_labels=block_labels,
     )
-    return scipy.linalg.solve_triangular(
-        cholesky,
-        np.eye(cholesky.shape[0]),
-        lower=True,
+
+
+def inverse_cholesky_correlation_matrix_from_data(
+    data: list[BootstrapData] | tuple[BootstrapData, ...],
+    *,
+    regularization: MatrixRegularization | None = None,
+    condition_number_threshold: float = 1.0e13,
+    block_labels: list[object] | tuple[object, ...] | None = None,
+) -> np.ndarray:
+    """Compute data correlation and return its inverse Cholesky factor."""
+    matrix = correlation_matrix(data, block_labels=block_labels)
+    return inverse_cholesky_correlation_matrix(
+        matrix,
+        regularization=regularization,
+        condition_number_threshold=condition_number_threshold,
     )
 
 
@@ -166,7 +263,7 @@ def regularize_symmetric_matrix(
 ) -> np.ndarray:
     matrix = _validate_square_matrix(matrix)
     matrix = 0.5 * (matrix + matrix.T)
-    if regularization is None or regularization.method == "none":
+    if regularization is None or regularization.method == RegularizationMethod.NONE:
         return matrix
 
     eigenvalues, eigenvectors = np.linalg.eigh(matrix)
@@ -175,18 +272,105 @@ def regularize_symmetric_matrix(
         raise ValueError("matrix has no positive eigenvalues.")
 
     minimum = regularization.threshold * max_eigenvalue
-    if regularization.method in {"svd_cut", "eigenvalue_floor"}:
+    if regularization.method in {
+        RegularizationMethod.SVD_CUT,
+        RegularizationMethod.EIGENVALUE_FLOOR,
+    }:
         eigenvalues = np.maximum(eigenvalues, minimum)
-    elif regularization.method == "average_smallest":
+    elif regularization.method == RegularizationMethod.AVERAGE_SMALLEST:
         n_eigenvalues = regularization.n_eigenvalues
         if n_eigenvalues is None:
             n_eigenvalues = max(1, matrix.shape[0] // 10)
         n_eigenvalues = min(n_eigenvalues, matrix.shape[0])
-        average = float(np.mean(eigenvalues[:n_eigenvalues]))
+        average = float(np.mean(eigenvalues[:n_eigenvalues], dtype=float))
         eigenvalues[:n_eigenvalues] = max(average, minimum)
 
     regularized = (eigenvectors * eigenvalues) @ eigenvectors.T
     return 0.5 * (regularized + regularized.T)
+
+
+def _require_no_cholesky_inputs(
+    correlation_values: np.ndarray | None,
+    cholesky_covariance: np.ndarray | None,
+    cholesky_correlation: np.ndarray | None,
+    uncertainties: np.ndarray | None,
+) -> None:
+    if correlation_values is not None:
+        raise ValueError("covariance_values cannot be combined with correlation_values.")
+    if cholesky_covariance is not None:
+        raise ValueError("covariance_values cannot be combined with cholesky_covariance.")
+    if cholesky_correlation is not None:
+        raise ValueError(
+            "covariance_values cannot be combined with cholesky_correlation."
+        )
+    if uncertainties is not None:
+        raise ValueError("covariance_values cannot be combined with uncertainties.")
+
+
+def _covariance_to_correlation(covariance_values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    covariance_values = _validate_square_matrix(covariance_values)
+    covariance_values = 0.5 * (covariance_values + covariance_values.T)
+    variances = np.diag(covariance_values)
+    if np.any(variances <= 0.0):
+        raise ValueError("covariance matrix diagonal must be positive.")
+    uncertainties = np.sqrt(variances)
+    inverse_uncertainties = 1.0 / uncertainties
+    correlation_values = (
+        covariance_values
+        * inverse_uncertainties[:, np.newaxis]
+        * inverse_uncertainties[np.newaxis, :]
+    )
+    return correlation_values, uncertainties
+
+
+def _solve_covariance_whitening(
+    cholesky_correlation: np.ndarray,
+    uncertainties: np.ndarray,
+) -> np.ndarray:
+    cholesky_correlation = _validate_square_matrix(cholesky_correlation)
+    uncertainties = _validate_uncertainties(uncertainties)
+    if cholesky_correlation.shape[0] != uncertainties.shape[0]:
+        raise ValueError("uncertainties must match the Cholesky correlation size.")
+    return scipy.linalg.solve_triangular(
+        cholesky_correlation,
+        np.diag(1.0 / uncertainties),
+        lower=True,
+    )
+
+
+def _invert_lower_triangular(cholesky: np.ndarray) -> np.ndarray:
+    cholesky = _validate_square_matrix(cholesky)
+    return scipy.linalg.solve_triangular(
+        cholesky,
+        np.eye(cholesky.shape[0]),
+        lower=True,
+    )
+
+
+def _validate_uncertainties(uncertainties: np.ndarray | None) -> np.ndarray:
+    if uncertainties is None:
+        raise ValueError("uncertainties are required with cholesky_correlation.")
+    uncertainties = np.asarray(uncertainties, dtype=float)
+    if uncertainties.ndim != 1:
+        raise ValueError("uncertainties must be one-dimensional.")
+    if np.any(uncertainties <= 0.0):
+        raise ValueError("uncertainties must be positive.")
+    if not np.all(np.isfinite(uncertainties)):
+        raise ValueError("uncertainties must be finite.")
+    return uncertainties
+
+
+def _normalize_correlation_diagonal(matrix: np.ndarray) -> np.ndarray:
+    diagonal = np.diag(matrix)
+    if np.any(diagonal <= 0.0):
+        raise ValueError("correlation matrix diagonal must be positive.")
+    inverse_sqrt_diagonal = 1.0 / np.sqrt(diagonal)
+    normalized = (
+        matrix
+        * inverse_sqrt_diagonal[:, np.newaxis]
+        * inverse_sqrt_diagonal[np.newaxis, :]
+    )
+    return 0.5 * (normalized + normalized.T)
 
 
 def _validate_pair(left: BootstrapData, right: BootstrapData) -> None:

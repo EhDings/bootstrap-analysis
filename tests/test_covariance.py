@@ -3,9 +3,12 @@ import numpy as np
 from bootstrap_analysis import (
     BootstrapData,
     MatrixRegularization,
+    RegularizationMethod,
     cholesky_covariance_matrix,
+    cholesky_covariance_matrix_from_data,
     correlation_matrix,
     covariance_matrix,
+    inverse_cholesky_correlation_matrix,
     inverse_cholesky_covariance_matrix,
 )
 
@@ -36,13 +39,63 @@ def test_block_labels_set_cross_block_covariance_to_zero() -> None:
 def test_regularized_cholesky_for_singular_covariance() -> None:
     first = BootstrapData(1.0, np.array([0.8, 1.0, 1.2, 1.0]), 1, "ensemble-a")
     second = BootstrapData(2.0, np.array([1.6, 2.0, 2.4, 2.0]), 1, "ensemble-a")
-    regularization = MatrixRegularization(method="eigenvalue_floor", threshold=1.0e-6)
+    regularization = MatrixRegularization(
+        method=RegularizationMethod.EIGENVALUE_FLOOR,
+        threshold=1.0e-6,
+    )
+    covariance_values = covariance_matrix([first, second])
 
-    cholesky = cholesky_covariance_matrix([first, second], regularization=regularization)
+    cholesky = cholesky_covariance_matrix(
+        covariance_values,
+        regularization=regularization,
+    )
     inverse_cholesky = inverse_cholesky_covariance_matrix(
+        covariance_values,
+        regularization=regularization,
+    )
+    data_cholesky = cholesky_covariance_matrix_from_data(
         [first, second],
         regularization=regularization,
     )
 
     assert cholesky.shape == (2, 2)
+    assert data_cholesky.shape == (2, 2)
     assert inverse_cholesky.shape == (2, 2)
+
+
+def test_inverse_cholesky_covariance_from_correlation_factor() -> None:
+    correlation_values = np.array([[1.0, 0.25], [0.25, 1.0]])
+    uncertainties = np.array([0.1, 0.2])
+    cholesky_correlation = np.linalg.cholesky(correlation_values)
+
+    inverse_from_correlation = inverse_cholesky_covariance_matrix(
+        cholesky_correlation=cholesky_correlation,
+        uncertainties=uncertainties,
+    )
+    covariance_values = (
+        np.diag(uncertainties) @ correlation_values @ np.diag(uncertainties)
+    )
+    inverse_from_covariance = inverse_cholesky_covariance_matrix(covariance_values)
+    inverse_correlation = inverse_cholesky_correlation_matrix(correlation_values)
+
+    assert np.allclose(inverse_from_correlation, inverse_from_covariance)
+    assert inverse_correlation.shape == (2, 2)
+
+
+def test_inverse_cholesky_covariance_uses_correlation_whitening_formula() -> None:
+    covariance_values = np.array([[4.0, 1.2], [1.2, 9.0]])
+    uncertainties = np.sqrt(np.diag(covariance_values))
+    correlation_values = (
+        covariance_values
+        / uncertainties[:, np.newaxis]
+        / uncertainties[np.newaxis, :]
+    )
+    cholesky_correlation = np.linalg.cholesky(correlation_values)
+    expected = np.linalg.solve(
+        cholesky_correlation,
+        np.diag(1.0 / uncertainties),
+    )
+
+    actual = inverse_cholesky_covariance_matrix(covariance_values)
+
+    assert np.allclose(actual, expected)

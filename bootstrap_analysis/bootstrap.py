@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any
 
 import numpy as np
@@ -13,6 +14,14 @@ from bootstrap_analysis.formatting import format_value_with_uncertainty
 
 
 SampleSetInput = str | Iterable[str]
+BinSizeInput = int | Mapping[str, int]
+
+
+class BootstrapRng(Enum):
+    """Supported bit generators for bootstrap resampling."""
+
+    DEFAULT = "default"
+    MT19937 = "mt19937"
 
 
 @dataclass(eq=False)
@@ -21,7 +30,7 @@ class BootstrapData:
 
     _mean: np.ndarray
     _bootstrap_samples: np.ndarray
-    _bin_size: int
+    _bin_size: BinSizeInput
     _sample_set_ids: tuple[str, ...]
     _uncertainty: np.ndarray | None
 
@@ -31,7 +40,7 @@ class BootstrapData:
         self,
         mean: float | np.ndarray,
         bootstrap_samples: np.ndarray,
-        bin_size: int,
+        bin_size: BinSizeInput,
         sample_set_id: SampleSetInput,
     ) -> None:
         self._mean = _as_float_array(mean, "mean")
@@ -52,6 +61,8 @@ class BootstrapData:
         bin_size: int = 1,
         n_bootstrap_samples: int = 500,
         rng: int | np.random.Generator = 1234,
+        rng_engine: BootstrapRng | str = BootstrapRng.DEFAULT,
+        max_index_batch_size: int = 5_000_000,
         correct_bias: bool = False,
     ) -> "BootstrapData":
         """Create bootstrap replicas by resampling binned original samples."""
@@ -59,18 +70,22 @@ class BootstrapData:
             raise TypeError("n_bootstrap_samples must be an integer.")
         if n_bootstrap_samples < 2:
             raise ValueError("n_bootstrap_samples must be at least two.")
+        if not isinstance(max_index_batch_size, int):
+            raise TypeError("max_index_batch_size must be an integer.")
+        if max_index_batch_size < 1:
+            raise ValueError("max_index_batch_size must be positive.")
 
         binned_samples = bin_samples(samples, bin_size=bin_size, axis=0)
-        generator = np.random.default_rng(rng)
-        sample_indices = generator.integers(
-            0,
-            binned_samples.shape[0],
-            size=(n_bootstrap_samples, binned_samples.shape[0]),
+        generator = _make_generator(rng, rng_engine)
+        bootstrap_samples = _generate_bootstrap_samples(
+            binned_samples,
+            n_bootstrap_samples,
+            generator,
+            max_index_batch_size,
         )
-        bootstrap_samples = binned_samples[sample_indices].mean(axis=1)
-        mean = binned_samples.mean(axis=0)
+        mean = np.mean(binned_samples, axis=0, dtype=float)
         if correct_bias:
-            mean = 2.0 * mean - bootstrap_samples.mean(axis=0)
+            mean = 2.0 * mean - np.mean(bootstrap_samples, axis=0, dtype=float)
         return cls(mean, bootstrap_samples, bin_size, sample_set_id)
 
     @property
@@ -94,7 +109,7 @@ class BootstrapData:
         return self._bootstrap_samples.copy()
 
     @property
-    def bin_size(self) -> int:
+    def bin_size(self) -> BinSizeInput:
         return self._bin_size
 
     @property
@@ -174,7 +189,7 @@ class BootstrapData:
         return BootstrapData(
             mean_result,
             sample_result,
-            bootstrap_inputs[0].bin_size,
+            _combine_bin_sizes(bootstrap_inputs),
             _union_sample_set_ids(bootstrap_inputs),
         )
 
@@ -296,9 +311,21 @@ def _as_float_array(value, name: str) -> np.ndarray:
         raise TypeError(f"{name} must be convertible to a float array.") from error
 
 
-def _validate_bin_size(bin_size: int) -> int:
+def _validate_bin_size(bin_size: BinSizeInput) -> BinSizeInput:
+    if isinstance(bin_size, Mapping):
+        if not bin_size:
+            raise ValueError("bin_size mapping must not be empty.")
+        for sample_set_id, value in bin_size.items():
+            if not isinstance(sample_set_id, str) or not sample_set_id:
+                raise TypeError("bin_size mapping keys must be non-empty strings.")
+            _validate_integer_bin_size(value)
+        return dict(bin_size)
+    return _validate_integer_bin_size(bin_size)
+
+
+def _validate_integer_bin_size(bin_size: int) -> int:
     if not isinstance(bin_size, int):
-        raise TypeError("bin_size must be an integer.")
+        raise TypeError("bin_size must be an integer or mapping.")
     if bin_size < 1:
         raise ValueError("bin_size must be positive.")
     return bin_size
@@ -316,17 +343,52 @@ def _normalize_sample_set_ids(sample_set_id: SampleSetInput) -> tuple[str, ...]:
     return tuple(dict.fromkeys(sample_set_ids))
 
 
+def _make_generator(
+    rng: int | np.random.Generator,
+    rng_engine: BootstrapRng | str,
+) -> np.random.Generator:
+    if isinstance(rng, np.random.Generator):
+        return rng
+    rng_engine = BootstrapRng(rng_engine)
+    if rng_engine == BootstrapRng.MT19937:
+        return np.random.Generator(np.random.MT19937(rng))
+    return np.random.default_rng(rng)
+
+
+def _generate_bootstrap_samples(
+    samples: np.ndarray,
+    n_bootstrap_samples: int,
+    generator: np.random.Generator,
+    max_index_batch_size: int,
+) -> np.ndarray:
+    bootstrap_samples = np.empty(
+        (n_bootstrap_samples, *samples.shape[1:]),
+        dtype=float,
+    )
+    samples_per_batch = max(1, max_index_batch_size // samples.shape[0])
+    for start in range(0, n_bootstrap_samples, samples_per_batch):
+        stop = min(start + samples_per_batch, n_bootstrap_samples)
+        sample_indices = generator.integers(
+            0,
+            samples.shape[0],
+            size=(stop - start, samples.shape[0]),
+        )
+        bootstrap_samples[start:stop] = np.mean(
+            samples[sample_indices],
+            axis=1,
+            dtype=float,
+        )
+    return bootstrap_samples
+
+
 def _validate_operation_compatibility(values: list[BootstrapData]) -> None:
     if not values:
         return
 
     n_bootstrap_samples = values[0].n_bootstrap_samples
-    bin_size = values[0].bin_size
     for value in values[1:]:
         if value.n_bootstrap_samples != n_bootstrap_samples:
             raise ValueError("bootstrap sample counts must agree.")
-        if value.bin_size != bin_size:
-            raise ValueError("bin sizes must agree for paired bootstrap arithmetic.")
 
     sample_sets = [set(value.sample_set_ids) for value in values]
     union = set.union(*sample_sets)
@@ -335,6 +397,7 @@ def _validate_operation_compatibility(values: list[BootstrapData]) -> None:
             "paired arithmetic requires a common sample space; direct arithmetic "
             "between disjoint sample sets is ambiguous."
         )
+    _validate_bin_size_compatibility(values)
 
 
 def _union_sample_set_ids(values: list[BootstrapData]) -> tuple[str, ...]:
@@ -344,6 +407,41 @@ def _union_sample_set_ids(values: list[BootstrapData]) -> tuple[str, ...]:
             if sample_set_id not in sample_set_ids:
                 sample_set_ids.append(sample_set_id)
     return tuple(sample_set_ids)
+
+
+def _validate_bin_size_compatibility(values: list[BootstrapData]) -> None:
+    common_metadata: dict[str, int] = {}
+    for value in values:
+        for sample_set_id, bin_size in _bin_size_by_sample_set(value).items():
+            if (
+                sample_set_id in common_metadata
+                and common_metadata[sample_set_id] != bin_size
+            ):
+                raise ValueError(
+                    "conflicting bin sizes for paired bootstrap arithmetic."
+                )
+            common_metadata[sample_set_id] = bin_size
+
+
+def _combine_bin_sizes(values: list[BootstrapData]) -> BinSizeInput:
+    combined: dict[str, int] = {}
+    for value in values:
+        combined.update(_bin_size_by_sample_set(value))
+    if len(set(combined.values())) == 1:
+        return next(iter(combined.values()))
+    return combined
+
+
+def _bin_size_by_sample_set(value: BootstrapData) -> dict[str, int]:
+    if isinstance(value.bin_size, Mapping):
+        missing_ids = set(value.sample_set_ids) - set(value.bin_size)
+        if missing_ids:
+            raise ValueError("bin_size mapping must cover all sample sets.")
+        return {
+            sample_set_id: int(value.bin_size[sample_set_id])
+            for sample_set_id in value.sample_set_ids
+        }
+    return {sample_set_id: value.bin_size for sample_set_id in value.sample_set_ids}
 
 
 def _boolean_ufunc_result(

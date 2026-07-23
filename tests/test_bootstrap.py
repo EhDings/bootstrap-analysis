@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from bootstrap_analysis import BootstrapData, bin_samples, covariance
+from bootstrap_analysis import BootstrapData, BootstrapRng, bin_samples, covariance
 
 
 def test_bin_samples_discards_remainder() -> None:
@@ -29,6 +29,22 @@ def test_bootstrap_from_samples_is_reproducible() -> None:
     assert first == second
     assert first.n_bootstrap_samples == 25
     assert first.mean == pytest.approx(9.5)
+
+
+def test_bootstrap_from_samples_supports_mt19937_and_chunking() -> None:
+    samples = np.arange(100.0)
+
+    data = BootstrapData.from_samples(
+        samples,
+        "ensemble-a",
+        n_bootstrap_samples=12,
+        rng=1234,
+        rng_engine=BootstrapRng.MT19937,
+        max_index_batch_size=250,
+    )
+
+    assert data.bootstrap_samples.shape == (12,)
+    assert np.isfinite(data.uncertainty)
 
 
 def test_bootstrap_data_supports_numpy_array_values() -> None:

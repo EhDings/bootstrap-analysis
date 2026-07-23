@@ -11,6 +11,7 @@ import scipy.optimize
 
 from bootstrap_analysis.bootstrap import BootstrapData
 from bootstrap_analysis.covariance import MatrixRegularization
+from bootstrap_analysis.covariance import covariance_matrix
 from bootstrap_analysis.covariance import inverse_cholesky_covariance_matrix
 from bootstrap_analysis.priors import GaussianPriors
 from bootstrap_analysis.residuals import (
@@ -45,6 +46,7 @@ class FitScanResult:
     priors: GaussianPriors | None = None
     regularization: MatrixRegularization | None = None
     condition_number_threshold: float = 1.0e13
+    covariance: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "parameters", np.asarray(self.parameters, dtype=float))
@@ -92,6 +94,7 @@ class FitScanResult:
             priors=self.priors,
             regularization=self.regularization,
             condition_number_threshold=self.condition_number_threshold,
+            covariance=self.covariance,
             fitted_data=fitted_data,
         )
 
@@ -115,6 +118,7 @@ class FitScanResultWithData(FitScanResult):
             priors=self.priors,
             regularization=self.regularization,
             condition_number_threshold=self.condition_number_threshold,
+            covariance=self.covariance,
         )
 
 
@@ -132,6 +136,7 @@ class FitResult:
     priors: GaussianPriors | None = None
     regularization: MatrixRegularization | None = None
     condition_number_threshold: float = 1.0e13
+    covariance: np.ndarray | None = None
 
     @property
     def reduced_chi2(self) -> float:
@@ -174,6 +179,7 @@ class FitResult:
             priors=self.priors,
             regularization=self.regularization,
             condition_number_threshold=self.condition_number_threshold,
+            covariance=self.covariance,
             fitted_data=fitted_data,
         )
 
@@ -196,6 +202,7 @@ class FitResultWithData(FitResult):
             priors=self.priors,
             regularization=self.regularization,
             condition_number_threshold=self.condition_number_threshold,
+            covariance=self.covariance,
         )
 
 
@@ -210,11 +217,12 @@ def fit_scan(
     parameter_labels: Mapping[int, object] | None = None,
     regularization: MatrixRegularization | None = None,
     condition_number_threshold: float = 1.0e13,
+    covariance: np.ndarray | None = None,
     with_data: bool = False,
     optimizer_options: Mapping[str, Any] | None = None,
 ) -> FitScanResult:
     """Fit central values and return a scan result."""
-    ordered_data = _select_data(data, fit_range)
+    ordered_data, selected_indices = _select_data(data, fit_range)
     coordinates = np.asarray(list(ordered_data.keys()))
     center_values = np.asarray([value.mean for value in ordered_data.values()], dtype=float)
     inverse_variances = np.asarray(
@@ -241,6 +249,12 @@ def fit_scan(
     current_initial_guess = np.asarray(initial_guess, dtype=float)
 
     if correlated:
+        selected_covariance = _selected_covariance_matrix(
+            data,
+            ordered_data,
+            selected_indices,
+            covariance,
+        )
         uncorrelated_result = scipy.optimize.least_squares(
             uncorrelated_residuals,
             current_initial_guess,
@@ -253,7 +267,7 @@ def fit_scan(
             coordinates=coordinates,
             center_values=center_values,
             inverse_cholesky_covariance=inverse_cholesky_covariance_matrix(
-                list(ordered_data.values()),
+                selected_covariance,
                 regularization=regularization,
                 condition_number_threshold=condition_number_threshold,
             ),
@@ -283,6 +297,7 @@ def fit_scan(
         priors=priors,
         regularization=regularization,
         condition_number_threshold=condition_number_threshold,
+        covariance=selected_covariance if correlated else None,
     )
     if with_data:
         return result.with_data(ordered_data)
@@ -297,7 +312,7 @@ def full_fit(
     optimizer_options: Mapping[str, Any] | None = None,
 ) -> FitResult:
     """Fit every bootstrap replica using a scan result as initial guess."""
-    ordered_data = _select_data(data, scan_result.fit_range)
+    ordered_data, _ = _select_data(data, scan_result.fit_range)
     _validate_bootstrap_compatibility(ordered_data.values())
     optimizer_options = _optimizer_options(optimizer_options)
 
@@ -311,9 +326,17 @@ def full_fit(
         parameter_labels=scan_result.parameter_labels,
         regularization=scan_result.regularization,
         condition_number_threshold=scan_result.condition_number_threshold,
+        covariance=scan_result.covariance,
         with_data=False,
         optimizer_options=optimizer_options,
     )
+    inverse_cholesky_covariance = None
+    if mean_scan.correlated:
+        inverse_cholesky_covariance = inverse_cholesky_covariance_matrix(
+            mean_scan.covariance,
+            regularization=mean_scan.regularization,
+            condition_number_threshold=mean_scan.condition_number_threshold,
+        )
 
     parameter_samples = np.zeros(
         (
@@ -328,11 +351,12 @@ def full_fit(
             mean_scan,
             sample_index,
             optimizer_options,
+            inverse_cholesky_covariance,
         )
         parameter_samples[sample_index, :] = replica_result.x
 
     sample_set_ids = _union_sample_set_ids(ordered_data.values())
-    bin_size = _common_bin_size(ordered_data.values())
+    bin_size = _combined_bin_sizes(ordered_data.values())
     parameters = {
         index: BootstrapData(
             mean_scan.parameters[index],
@@ -353,6 +377,7 @@ def full_fit(
         priors=mean_scan.priors,
         regularization=mean_scan.regularization,
         condition_number_threshold=mean_scan.condition_number_threshold,
+        covariance=mean_scan.covariance,
     )
     if with_data:
         return result.with_data(ordered_data)
@@ -364,6 +389,7 @@ def _fit_replica(
     scan_result: FitScanResult,
     sample_index: int,
     optimizer_options: Mapping[str, Any],
+    inverse_cholesky_covariance: np.ndarray | None,
 ) -> scipy.optimize.OptimizeResult:
     coordinates = np.asarray(list(data.keys()))
     center_values = np.asarray(
@@ -375,15 +401,13 @@ def _fit_replica(
         dtype=float,
     )
     if scan_result.correlated:
+        if inverse_cholesky_covariance is None:
+            raise ValueError("inverse_cholesky_covariance is required.")
         residuals = CorrelatedChi2Residuals(
             ansatz=scan_result.ansatz,
             coordinates=coordinates,
             center_values=center_values,
-            inverse_cholesky_covariance=inverse_cholesky_covariance_matrix(
-                list(data.values()),
-                regularization=scan_result.regularization,
-                condition_number_threshold=scan_result.condition_number_threshold,
-            ),
+            inverse_cholesky_covariance=inverse_cholesky_covariance,
             n_parameters=scan_result.n_parameters,
             parameter_labels=scan_result.parameter_labels,
             priors=scan_result.priors,
@@ -414,20 +438,43 @@ def _fit_replica(
 def _select_data(
     data: Mapping[float | int, BootstrapData],
     fit_range: FitRange | None,
-) -> dict[float | int, BootstrapData]:
+) -> tuple[dict[float | int, BootstrapData], np.ndarray]:
     if not data:
         raise ValueError("data must not be empty.")
     ordered_keys = sorted(data)
-    selected = {
-        key: data[key]
-        for key in ordered_keys
+    selected_positions = [
+        index
+        for index, key in enumerate(ordered_keys)
         if fit_range is None or fit_range.contains(key)
+    ]
+    selected = {
+        ordered_keys[index]: data[ordered_keys[index]]
+        for index in selected_positions
     }
     if not selected:
         raise ValueError("fit range selects no data points.")
     if any(value.shape != () for value in selected.values()):
         raise ValueError("fit functions require scalar BootstrapData values.")
-    return selected
+    return selected, np.asarray(selected_positions, dtype=int)
+
+
+def _selected_covariance_matrix(
+    data: Mapping[float | int, BootstrapData],
+    selected_data: Mapping[float | int, BootstrapData],
+    selected_indices: np.ndarray,
+    covariance: np.ndarray | None,
+) -> np.ndarray:
+    if covariance is None:
+        return covariance_matrix(list(selected_data.values()))
+    covariance = np.asarray(covariance, dtype=float)
+    n_data_points = len(data)
+    if covariance.shape == (len(selected_data), len(selected_data)):
+        return covariance
+    if covariance.shape != (n_data_points, n_data_points):
+        raise ValueError(
+            "covariance must match either all data points or selected data points."
+        )
+    return covariance[np.ix_(selected_indices, selected_indices)]
 
 
 def _fit_range_from_coordinates(
@@ -482,12 +529,19 @@ def _n_bootstrap_samples(values) -> int:
     return values[0].n_bootstrap_samples
 
 
-def _common_bin_size(values) -> int:
+def _combined_bin_sizes(values):
     values = list(values)
-    bin_size = values[0].bin_size
-    if any(value.bin_size != bin_size for value in values[1:]):
-        raise ValueError("all data points must have the same bin size.")
-    return bin_size
+    bin_sizes = {}
+    for value in values:
+        if isinstance(value.bin_size, Mapping):
+            for sample_set_id in value.sample_set_ids:
+                bin_sizes[sample_set_id] = value.bin_size[sample_set_id]
+        else:
+            for sample_set_id in value.sample_set_ids:
+                bin_sizes[sample_set_id] = value.bin_size
+    if len(set(bin_sizes.values())) == 1:
+        return next(iter(bin_sizes.values()))
+    return bin_sizes
 
 
 def _union_sample_set_ids(values) -> tuple[str, ...]:

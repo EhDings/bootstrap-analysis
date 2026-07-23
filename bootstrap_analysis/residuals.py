@@ -12,6 +12,7 @@ from bootstrap_analysis.priors import GaussianPriors
 
 
 Ansatz = Callable[[Sequence[float] | np.ndarray, Any], float | np.ndarray]
+FitRangeByKey = Mapping[object, tuple[float | int, float | int]]
 
 
 @dataclass
@@ -123,11 +124,13 @@ class CombinedUncorrelatedChi2Residuals:
     n_parameters: int
     parameter_labels: Mapping[int, object] | None = None
     priors: GaussianPriors | None = None
+    fit_ranges: FitRangeByKey | None = None
 
     def __post_init__(self) -> None:
         _validate_mapping_keys(self.ansaetze, self.coordinates, self.center_values)
         _validate_mapping_keys(self.ansaetze, self.inverse_variances)
         _validate_n_parameters(self.n_parameters)
+        self.fit_ranges = _normalize_fit_ranges(self.coordinates, self.fit_ranges)
 
     @property
     def n_data_points(self) -> int:
@@ -160,20 +163,29 @@ class CombinedUncorrelatedChi2Residuals:
 
 @dataclass
 class CombinedCorrelatedChi2Residuals:
-    """Block-correlated residuals for a combined fit over several data sets."""
+    """Correlated residuals for a combined fit over several data sets."""
 
     ansaetze: Mapping[object, Ansatz]
     coordinates: Mapping[object, np.ndarray]
     center_values: Mapping[object, np.ndarray]
-    inverse_cholesky_covariances: Mapping[object, np.ndarray]
+    inverse_cholesky_covariance: np.ndarray
     n_parameters: int
     parameter_labels: Mapping[int, object] | None = None
     priors: GaussianPriors | None = None
+    fit_ranges: FitRangeByKey | None = None
 
     def __post_init__(self) -> None:
         _validate_mapping_keys(self.ansaetze, self.coordinates, self.center_values)
-        _validate_mapping_keys(self.ansaetze, self.inverse_cholesky_covariances)
         _validate_n_parameters(self.n_parameters)
+        self.fit_ranges = _normalize_fit_ranges(self.coordinates, self.fit_ranges)
+        self.inverse_cholesky_covariance = np.asarray(
+            self.inverse_cholesky_covariance,
+            dtype=float,
+        )
+        _validate_inverse_cholesky(
+            self.inverse_cholesky_covariance,
+            self.n_data_points,
+        )
 
     @property
     def n_data_points(self) -> int:
@@ -188,20 +200,14 @@ class CombinedCorrelatedChi2Residuals:
         return self.n_data_points + self.n_priors - self.n_parameters
 
     def __call__(self, parameters: Sequence[float] | np.ndarray) -> np.ndarray:
-        residuals = []
-        for key, ansatz in self.ansaetze.items():
-            center_values = np.asarray(self.center_values[key], dtype=float).reshape(-1)
-            inverse_cholesky = np.asarray(
-                self.inverse_cholesky_covariances[key],
-                dtype=float,
-            )
-            _validate_inverse_cholesky(inverse_cholesky, center_values.size)
-            values = np.asarray(
-                ansatz(parameters, self.coordinates[key]),
-                dtype=float,
-            ).reshape(-1)
-            residuals.append(inverse_cholesky @ (values - center_values))
-        return _append_prior_residuals(np.concatenate(residuals), self.priors, parameters)
+        residuals = _combined_raw_residuals(
+            self.ansaetze,
+            self.coordinates,
+            self.center_values,
+            parameters,
+        )
+        residuals = self.inverse_cholesky_covariance @ residuals
+        return _append_prior_residuals(residuals, self.priors, parameters)
 
 
 @dataclass(frozen=True)
@@ -216,8 +222,40 @@ class Chi2:
     )
 
     @property
+    def ansatz(self) -> Ansatz | None:
+        return getattr(self.residuals, "ansatz", None)
+
+    @property
+    def ansaetze(self) -> Mapping[object, Ansatz] | None:
+        return getattr(self.residuals, "ansaetze", None)
+
+    @property
+    def coordinates(self) -> np.ndarray | Mapping[object, np.ndarray]:
+        return self.residuals.coordinates
+
+    @property
+    def center_values(self) -> np.ndarray | Mapping[object, np.ndarray]:
+        return self.residuals.center_values
+
+    @property
+    def inverse_variances(self) -> np.ndarray | Mapping[object, np.ndarray] | None:
+        return getattr(self.residuals, "inverse_variances", None)
+
+    @property
+    def inverse_cholesky_covariance(self) -> np.ndarray | None:
+        return getattr(self.residuals, "inverse_cholesky_covariance", None)
+
+    @property
     def n_parameters(self) -> int:
         return self.residuals.n_parameters
+
+    @property
+    def parameter_labels(self) -> Mapping[int, object] | None:
+        return self.residuals.parameter_labels
+
+    @property
+    def priors(self) -> GaussianPriors | None:
+        return self.residuals.priors
 
     @property
     def n_priors(self) -> int:
@@ -230,6 +268,24 @@ class Chi2:
     @property
     def n_degrees_of_freedom(self) -> int:
         return self.residuals.n_degrees_of_freedom
+
+    @property
+    def t1(self) -> float | int | None:
+        return getattr(self.residuals, "t1", None)
+
+    @property
+    def t2(self) -> float | int | None:
+        return getattr(self.residuals, "t2", None)
+
+    @property
+    def fit_range(self) -> tuple[float | int, float | int] | None:
+        if self.t1 is None or self.t2 is None:
+            return None
+        return self.t1, self.t2
+
+    @property
+    def fit_ranges(self) -> FitRangeByKey | None:
+        return getattr(self.residuals, "fit_ranges", None)
 
     def __call__(self, parameters: Sequence[float] | np.ndarray) -> float:
         residuals = self.residuals(parameters)
@@ -250,6 +306,34 @@ class Chi2:
         return self(parameters) + 2 * self.n_parameters + data_term
 
 
+@dataclass(frozen=True)
+class SingleDataSetChi2(Chi2):
+    """Chi-square wrapper for one data set."""
+
+    residuals: UncorrelatedChi2Residuals | CorrelatedChi2Residuals
+
+    def __post_init__(self) -> None:
+        if not isinstance(
+            self.residuals,
+            (UncorrelatedChi2Residuals, CorrelatedChi2Residuals),
+        ):
+            raise TypeError("SingleDataSetChi2 requires single-data-set residuals.")
+
+
+@dataclass(frozen=True)
+class CombinedDataSetChi2(Chi2):
+    """Chi-square wrapper for combined fits over multiple data sets."""
+
+    residuals: CombinedUncorrelatedChi2Residuals | CombinedCorrelatedChi2Residuals
+
+    def __post_init__(self) -> None:
+        if not isinstance(
+            self.residuals,
+            (CombinedUncorrelatedChi2Residuals, CombinedCorrelatedChi2Residuals),
+        ):
+            raise TypeError("CombinedDataSetChi2 requires combined residuals.")
+
+
 def _append_prior_residuals(
     residuals: np.ndarray,
     priors: GaussianPriors | None,
@@ -258,6 +342,22 @@ def _append_prior_residuals(
     if priors is None:
         return residuals
     return np.concatenate([residuals, priors(parameters)])
+
+
+def _combined_raw_residuals(
+    ansaetze: Mapping[object, Ansatz],
+    coordinates: Mapping[object, np.ndarray],
+    center_values: Mapping[object, np.ndarray],
+    parameters: Sequence[float] | np.ndarray,
+) -> np.ndarray:
+    residuals = []
+    for key, ansatz in ansaetze.items():
+        current_center_values = np.asarray(center_values[key], dtype=float).reshape(-1)
+        values = np.asarray(ansatz(parameters, coordinates[key]), dtype=float).reshape(-1)
+        if values.shape != current_center_values.shape:
+            raise ValueError("ansatz output shape must match center values.")
+        residuals.append(values - current_center_values)
+    return np.concatenate(residuals)
 
 
 def _validate_fit_arrays(center_values: np.ndarray, inverse_variances: np.ndarray) -> None:
@@ -290,3 +390,30 @@ def _validate_mapping_keys(reference: Mapping, *others: Mapping) -> None:
     for values in others:
         if set(values) != reference_keys:
             raise ValueError("combined-fit mappings must have matching keys.")
+
+
+def _normalize_fit_ranges(
+    coordinates: Mapping[object, np.ndarray],
+    fit_ranges: FitRangeByKey | None,
+) -> dict[object, tuple[float | int, float | int]]:
+    if fit_ranges is not None:
+        _validate_mapping_keys(coordinates, fit_ranges)
+        return dict(fit_ranges)
+    return {
+        key: _coordinate_range(np.asarray(values))
+        for key, values in coordinates.items()
+    }
+
+
+def _coordinate_range(coordinates: np.ndarray) -> tuple[float | int, float | int]:
+    if coordinates.size == 0:
+        raise ValueError("coordinates must not be empty.")
+    lower = np.min(coordinates)
+    upper = np.max(coordinates)
+    return _to_python_scalar(lower), _to_python_scalar(upper)
+
+
+def _to_python_scalar(value):
+    if hasattr(value, "item"):
+        return value.item()
+    return value
