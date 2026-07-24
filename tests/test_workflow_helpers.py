@@ -110,6 +110,34 @@ def test_serialization_round_trip(tmp_path) -> None:
     assert np.allclose(loaded_data_set.means, BootstrapDataSet(data).means)
 
 
+def test_serialization_round_trip_preserves_multi_sample_set_bin_sizes(tmp_path) -> None:
+    data = {
+        0: BootstrapData(
+            1.0,
+            np.array([0.9, 1.0, 1.1]),
+            {"ensemble-a": 2, "ensemble-b": 3},
+            ("ensemble-a", "ensemble-b"),
+        ),
+        1: BootstrapData(
+            2.0,
+            np.array([1.9, 2.0, 2.1]),
+            {"ensemble-a": 2, "ensemble-b": 3},
+            ("ensemble-a", "ensemble-b"),
+        ),
+    }
+    point_path = tmp_path / "multi_point.npz"
+    data_set_path = tmp_path / "multi_data_set.npz"
+
+    save_bootstrap_data(point_path, data[0])
+    loaded_point = load_bootstrap_data(point_path)
+    save_bootstrap_data_set(data_set_path, BootstrapDataSet(data))
+    loaded_data_set = load_bootstrap_data_set(data_set_path)
+
+    assert loaded_point == data[0]
+    assert loaded_data_set[0] == data[0]
+    assert loaded_data_set[1] == data[1]
+
+
 def test_from_pyerrors_uses_observable_samples() -> None:
     observable = SimpleNamespace(
         names=["ensemble-a|obs"],

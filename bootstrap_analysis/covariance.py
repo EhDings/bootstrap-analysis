@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 
@@ -42,6 +43,7 @@ def covariance(left: BootstrapData, right: BootstrapData) -> float | np.ndarray:
         output_shape = left.shape + right.shape
         return _to_scalar_if_possible(np.zeros(output_shape))
     _validate_pair(left, right)
+    _validate_overlapping_bin_sizes(left, right)
 
     left_samples = left.bootstrap_samples - np.asarray(left.mean)
     right_samples = right.bootstrap_samples - np.asarray(right.mean)
@@ -376,6 +378,26 @@ def _normalize_correlation_diagonal(matrix: np.ndarray) -> np.ndarray:
 def _validate_pair(left: BootstrapData, right: BootstrapData) -> None:
     if left.n_bootstrap_samples != right.n_bootstrap_samples:
         raise ValueError("bootstrap sample counts must agree.")
+
+
+def _validate_overlapping_bin_sizes(left: BootstrapData, right: BootstrapData) -> None:
+    left_bin_sizes = _bin_size_by_sample_set(left)
+    right_bin_sizes = _bin_size_by_sample_set(right)
+    for sample_set_id in set(left_bin_sizes) & set(right_bin_sizes):
+        if left_bin_sizes[sample_set_id] != right_bin_sizes[sample_set_id]:
+            raise ValueError("conflicting bin sizes for bootstrap covariance.")
+
+
+def _bin_size_by_sample_set(value: BootstrapData) -> dict[str, int]:
+    if isinstance(value.bin_size, Mapping):
+        missing_ids = set(value.sample_set_ids) - set(value.bin_size)
+        if missing_ids:
+            raise ValueError("bin_size mapping must cover all sample sets.")
+        return {
+            sample_set_id: int(value.bin_size[sample_set_id])
+            for sample_set_id in value.sample_set_ids
+        }
+    return {sample_set_id: value.bin_size for sample_set_id in value.sample_set_ids}
 
 
 def _validate_scalar_data(data: list[BootstrapData] | tuple[BootstrapData, ...]) -> None:

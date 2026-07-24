@@ -39,7 +39,10 @@ class GaussianPriors:
             raise ValueError("parameter_indices must be unique.")
 
         covariance_matrix = _build_covariance(means_array, uncertainties, covariance)
-        cholesky = np.linalg.cholesky(covariance_matrix)
+        try:
+            cholesky = np.linalg.cholesky(covariance_matrix)
+        except np.linalg.LinAlgError as error:
+            raise ValueError("prior covariance must be positive definite.") from error
         inverse_cholesky = scipy.linalg.solve_triangular(
             cholesky,
             np.eye(cholesky.shape[0]),

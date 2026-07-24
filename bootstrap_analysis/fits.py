@@ -1132,6 +1132,7 @@ def _select_combined_data(
     data: CombinedBootstrapDataMap,
     fit_ranges: FitRangeMap | None,
 ) -> tuple[dict[DataSetKey, dict[DataPointKey, BootstrapData]], np.ndarray]:
+    _validate_optional_mapping_keys(data, fit_ranges, "fit_ranges")
     selected_data = {}
     selected_positions = []
     flat_position = 0
@@ -1286,6 +1287,18 @@ def _selected_covariance_matrix(
             "covariance must match either all data points or selected data points."
         )
     return covariance[np.ix_(selected_indices, selected_indices)]
+
+
+def _validate_optional_mapping_keys(
+    data: Mapping[DataSetKey, object],
+    values: Mapping[DataSetKey, object] | None,
+    name: str,
+) -> None:
+    if values is None:
+        return
+    unknown_keys = set(values) - set(data)
+    if unknown_keys:
+        raise ValueError(f"{name} contains unknown data-set keys: {unknown_keys!r}.")
 
 
 def _fit_range_from_coordinates(

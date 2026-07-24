@@ -37,6 +37,27 @@ def test_bootstrap_from_samples_is_reproducible() -> None:
     assert first.mean == pytest.approx(9.5)
 
 
+def test_bootstrap_from_samples_with_live_generator_advances_state() -> None:
+    samples = np.arange(20.0)
+    rng = np.random.default_rng(1234)
+
+    first = BootstrapData.from_samples(
+        samples,
+        "ensemble-a",
+        n_bootstrap_samples=25,
+        rng=rng,
+    )
+    second = BootstrapData.from_samples(
+        samples,
+        "ensemble-a",
+        n_bootstrap_samples=25,
+        rng=rng,
+    )
+
+    assert first.mean == second.mean
+    assert not np.array_equal(first.bootstrap_samples, second.bootstrap_samples)
+
+
 def test_bootstrap_from_samples_supports_mt19937_and_chunking() -> None:
     samples = np.arange(100.0)
 
@@ -86,6 +107,50 @@ def test_bootstrap_resampler_can_be_reused_for_separate_data_points() -> None:
     )
 
 
+def test_bootstrap_resampler_reuse_preserves_binned_correlations() -> None:
+    samples = np.arange(30.0)
+    resampler = BootstrapResampler(
+        n_samples=15,
+        n_bootstrap_samples=20,
+        rng=1234,
+    )
+
+    first = BootstrapData.from_samples(
+        samples,
+        "ensemble-a",
+        bin_size=2,
+        resampler=resampler,
+    )
+    second = BootstrapData.from_samples(
+        3.0 * samples - 2.0,
+        "ensemble-a",
+        bin_size=2,
+        resampler=resampler,
+    )
+
+    assert np.allclose(
+        second.bootstrap_samples,
+        3.0 * first.bootstrap_samples - 2.0,
+    )
+
+
+def test_bootstrap_resampler_validates_binned_sample_count() -> None:
+    samples = np.arange(30.0)
+    resampler = BootstrapResampler(
+        n_samples=30,
+        n_bootstrap_samples=20,
+        rng=1234,
+    )
+
+    with pytest.raises(ValueError, match="resampler n_samples"):
+        BootstrapData.from_samples(
+            samples,
+            "ensemble-a",
+            bin_size=2,
+            resampler=resampler,
+        )
+
+
 def test_bootstrap_data_supports_numpy_array_values() -> None:
     mean = np.array([1.0, 2.0])
     replicas = np.array([[0.9, 2.1], [1.1, 1.9], [1.0, 2.0]])
@@ -106,6 +171,22 @@ def test_bootstrap_data_percentile_diagnostics() -> None:
     assert data.percentile(0.0) == pytest.approx(1.0)
     assert data.central_interval(0.5) == pytest.approx((1.5, 2.5))
     assert data.asymmetric_uncertainty(0.5) == pytest.approx((0.5, 0.5))
+
+
+def test_bootstrap_data_rejects_invalid_confidence_values() -> None:
+    data = BootstrapData(2.0, np.array([1.0, 2.0, 3.0]), 1, "ensemble-a")
+
+    with pytest.raises(ValueError, match="confidence"):
+        data.central_interval(0.0)
+    with pytest.raises(ValueError, match="confidence"):
+        data.asymmetric_uncertainty(1.0)
+
+
+def test_from_samples_rejects_nonfinite_samples() -> None:
+    samples = np.array([1.0, np.nan, 2.0])
+
+    with pytest.raises(ValueError, match="finite"):
+        BootstrapData.from_samples(samples, "ensemble-a")
 
 
 def test_direct_arithmetic_between_disjoint_sample_sets_is_rejected() -> None:

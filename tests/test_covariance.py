@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from bootstrap_analysis import (
     BootstrapData,
@@ -6,6 +7,7 @@ from bootstrap_analysis import (
     RegularizationMethod,
     cholesky_covariance_matrix,
     cholesky_covariance_matrix_from_data,
+    covariance,
     correlation_matrix,
     covariance_matrix,
     inverse_cholesky_correlation_matrix,
@@ -25,6 +27,29 @@ def test_covariance_and_correlation_matrices() -> None:
     assert covariance_values[0, 2] == 0.0
     assert np.allclose(np.diag(correlation_values), 1.0)
     assert correlation_values[0, 2] == 0.0
+
+
+def test_covariance_rejects_conflicting_bin_sizes_for_same_sample_set() -> None:
+    left = BootstrapData(1.0, np.array([0.8, 1.0, 1.2, 1.0]), 2, "ensemble-a")
+    right = BootstrapData(2.0, np.array([1.8, 2.0, 2.2, 2.0]), 3, "ensemble-a")
+
+    with pytest.raises(ValueError, match="conflicting bin sizes"):
+        covariance(left, right)
+
+
+def test_covariance_allows_distinct_sample_sets_with_different_bin_sizes() -> None:
+    left = BootstrapData(1.0, np.array([0.8, 1.0, 1.2, 1.0]), 2, "ensemble-a")
+    right = BootstrapData(2.0, np.array([1.8, 2.0, 2.2, 2.0]), 3, "ensemble-b")
+
+    assert covariance(left, right) == 0.0
+
+
+def test_covariance_matrix_rejects_conflicting_bin_sizes_for_same_sample_set() -> None:
+    first = BootstrapData(1.0, np.array([0.8, 1.0, 1.2, 1.0]), 2, "ensemble-a")
+    second = BootstrapData(2.0, np.array([1.8, 2.0, 2.2, 2.0]), 3, "ensemble-a")
+
+    with pytest.raises(ValueError, match="conflicting bin sizes"):
+        covariance_matrix([first, second])
 
 
 def test_block_labels_set_cross_block_covariance_to_zero() -> None:

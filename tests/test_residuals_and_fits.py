@@ -88,6 +88,20 @@ def test_gaussian_priors_from_strings() -> None:
     assert residuals[0] == pytest.approx(2.0)
 
 
+def test_gaussian_priors_reject_invalid_covariance() -> None:
+    with pytest.raises(ValueError, match="symmetric"):
+        GaussianPriors(
+            [1.0, 2.0],
+            covariance=np.array([[1.0, 0.5], [0.0, 1.0]]),
+        )
+
+    with pytest.raises(ValueError, match="positive definite"):
+        GaussianPriors(
+            [1.0, 2.0],
+            covariance=np.array([[1.0, 0.0], [0.0, 0.0]]),
+        )
+
+
 def test_chi2_residuals_include_priors_and_aic_variant() -> None:
     residuals = UncorrelatedChi2Residuals(
         ansatz=linear_ansatz,
@@ -219,6 +233,20 @@ def test_direct_fit_runs_scan_and_full_fit() -> None:
     assert result.chi2_function is not None
 
 
+def test_fit_scan_rejects_non_scalar_data_points() -> None:
+    data = {
+        0: BootstrapData(
+            np.array([1.0, 2.0]),
+            np.array([[0.9, 1.9], [1.0, 2.0], [1.1, 2.1]]),
+            1,
+            "ensemble-a",
+        )
+    }
+
+    with pytest.raises(ValueError, match="scalar"):
+        fit_scan(data, linear_ansatz, n_parameters=2)
+
+
 def test_fit_scan_can_infer_parameter_count_from_ansatz() -> None:
     data = make_linear_data()
 
@@ -329,6 +357,18 @@ def test_combined_fit_scan_masks_full_covariance_matrix() -> None:
         "left": (1, 4),
         "right": (0, 3),
     }
+
+
+def test_combined_fit_scan_rejects_unknown_fit_range_keys() -> None:
+    data = make_combined_data()
+
+    with pytest.raises(ValueError, match="unknown data-set keys"):
+        combined_fit_scan(
+            data,
+            {"left": linear_ansatz, "right": shifted_linear_ansatz},
+            n_parameters=3,
+            fit_ranges={"lef": FitRange(0, 4)},
+        )
 
 
 def test_full_combined_fit_and_direct_combined_fit() -> None:
