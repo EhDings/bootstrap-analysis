@@ -1,7 +1,7 @@
 """Bootstrap analysis tools for lattice-QCD data workflows."""
 
 from bootstrap_analysis.binning import bin_samples
-from bootstrap_analysis.bootstrap import BootstrapData, BootstrapRng
+from bootstrap_analysis.bootstrap import BootstrapData, BootstrapResampler, BootstrapRng
 from bootstrap_analysis.covariance import (
     MatrixRegularization,
     RegularizationMethod,
@@ -18,12 +18,20 @@ from bootstrap_analysis.covariance import (
     inverse_cholesky_covariance_matrix_from_data,
 )
 from bootstrap_analysis.fits import (
+    CombinedFitResult,
+    CombinedFitResultWithData,
+    CombinedFitScanResult,
+    CombinedFitScanResultWithData,
     FitRange,
     FitResult,
     FitResultWithData,
     FitScanResult,
     FitScanResultWithData,
+    combined_fit_scan,
+    direct_fit,
+    direct_combined_fit,
     fit_scan,
+    full_combined_fit,
     full_fit,
 )
 from bootstrap_analysis.formatting import format_value_with_uncertainty
@@ -41,10 +49,15 @@ from bootstrap_analysis.residuals import (
 
 __all__ = [
     "BootstrapData",
+    "BootstrapResampler",
     "BootstrapRng",
     "Chi2",
     "CombinedCorrelatedChi2Residuals",
     "CombinedDataSetChi2",
+    "CombinedFitResult",
+    "CombinedFitResultWithData",
+    "CombinedFitScanResult",
+    "CombinedFitScanResultWithData",
     "CombinedUncorrelatedChi2Residuals",
     "CorrelatedChi2Residuals",
     "FitRange",
@@ -62,12 +75,16 @@ __all__ = [
     "cholesky_correlation_matrix_from_data",
     "cholesky_covariance_matrix",
     "cholesky_covariance_matrix_from_data",
+    "combined_fit_scan",
     "correlation_matrix",
     "covariance",
     "covariance_matrix",
+    "direct_fit",
+    "direct_combined_fit",
     "fit_scan",
     "format_value_with_uncertainty",
     "full_fit",
+    "full_combined_fit",
     "inverse_cholesky_correlation_matrix",
     "inverse_cholesky_correlation_matrix_from_data",
     "inverse_cholesky_covariance_matrix",

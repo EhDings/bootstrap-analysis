@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum
@@ -22,6 +23,38 @@ class BootstrapRng(Enum):
 
     DEFAULT = "default"
     MT19937 = "mt19937"
+
+
+@dataclass
+class BootstrapResampler:
+    """Reusable bootstrap index sampler for correlated data points."""
+
+    n_samples: int
+    n_bootstrap_samples: int = 500
+    rng: int | np.random.Generator = 1234
+    rng_engine: BootstrapRng | str = BootstrapRng.DEFAULT
+    max_index_batch_size: int = 5_000_000
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.n_samples, int):
+            raise TypeError("n_samples must be an integer.")
+        if self.n_samples < 1:
+            raise ValueError("n_samples must be positive.")
+        _validate_n_bootstrap_samples(self.n_bootstrap_samples)
+        _validate_max_index_batch_size(self.max_index_batch_size)
+        self._generator_template = _make_generator(self.rng, self.rng_engine)
+
+    def resample(self, samples: np.ndarray) -> np.ndarray:
+        samples = _as_float_array(samples, "samples")
+        if samples.shape[0] != self.n_samples:
+            raise ValueError("samples must match the resampler n_samples.")
+        generator = copy.deepcopy(self._generator_template)
+        return _generate_bootstrap_samples(
+            samples,
+            self.n_bootstrap_samples,
+            generator,
+            self.max_index_batch_size,
+        )
 
 
 @dataclass(eq=False)
@@ -64,25 +97,22 @@ class BootstrapData:
         rng_engine: BootstrapRng | str = BootstrapRng.DEFAULT,
         max_index_batch_size: int = 5_000_000,
         correct_bias: bool = False,
+        resampler: BootstrapResampler | None = None,
     ) -> "BootstrapData":
         """Create bootstrap replicas by resampling binned original samples."""
-        if not isinstance(n_bootstrap_samples, int):
-            raise TypeError("n_bootstrap_samples must be an integer.")
-        if n_bootstrap_samples < 2:
-            raise ValueError("n_bootstrap_samples must be at least two.")
-        if not isinstance(max_index_batch_size, int):
-            raise TypeError("max_index_batch_size must be an integer.")
-        if max_index_batch_size < 1:
-            raise ValueError("max_index_batch_size must be positive.")
-
         binned_samples = bin_samples(samples, bin_size=bin_size, axis=0)
-        generator = _make_generator(rng, rng_engine)
-        bootstrap_samples = _generate_bootstrap_samples(
-            binned_samples,
-            n_bootstrap_samples,
-            generator,
-            max_index_batch_size,
-        )
+        if resampler is None:
+            _validate_n_bootstrap_samples(n_bootstrap_samples)
+            _validate_max_index_batch_size(max_index_batch_size)
+            generator = _make_generator(rng, rng_engine)
+            bootstrap_samples = _generate_bootstrap_samples(
+                binned_samples,
+                n_bootstrap_samples,
+                generator,
+                max_index_batch_size,
+            )
+        else:
+            bootstrap_samples = resampler.resample(binned_samples)
         mean = np.mean(binned_samples, axis=0, dtype=float)
         if correct_bias:
             mean = 2.0 * mean - np.mean(bootstrap_samples, axis=0, dtype=float)
@@ -214,7 +244,9 @@ class BootstrapData:
         return self.shape[0]
 
     def __repr__(self) -> str:
-        return f"BootstrapData(mean={self.mean!r}, uncertainty={self.uncertainty!r})"
+        if isinstance(self.mean, np.ndarray):
+            return f"BootstrapData(value={np.array([f"{_}" for _ in self])}, sampleset={self._sample_set_ids})"
+        return f"BootstrapData(value={self}, sampleset={self._sample_set_ids})"
 
     def __str__(self) -> str:
         if self.shape != ():
@@ -353,6 +385,20 @@ def _make_generator(
     if rng_engine == BootstrapRng.MT19937:
         return np.random.Generator(np.random.MT19937(rng))
     return np.random.default_rng(rng)
+
+
+def _validate_n_bootstrap_samples(n_bootstrap_samples: int) -> None:
+    if not isinstance(n_bootstrap_samples, int):
+        raise TypeError("n_bootstrap_samples must be an integer.")
+    if n_bootstrap_samples < 2:
+        raise ValueError("n_bootstrap_samples must be at least two.")
+
+
+def _validate_max_index_batch_size(max_index_batch_size: int) -> None:
+    if not isinstance(max_index_batch_size, int):
+        raise TypeError("max_index_batch_size must be an integer.")
+    if max_index_batch_size < 1:
+        raise ValueError("max_index_batch_size must be positive.")
 
 
 def _generate_bootstrap_samples(

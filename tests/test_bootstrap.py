@@ -1,7 +1,13 @@
 import numpy as np
 import pytest
 
-from bootstrap_analysis import BootstrapData, BootstrapRng, bin_samples, covariance
+from bootstrap_analysis import (
+    BootstrapData,
+    BootstrapResampler,
+    BootstrapRng,
+    bin_samples,
+    covariance,
+)
 
 
 def test_bin_samples_discards_remainder() -> None:
@@ -45,6 +51,39 @@ def test_bootstrap_from_samples_supports_mt19937_and_chunking() -> None:
 
     assert data.bootstrap_samples.shape == (12,)
     assert np.isfinite(data.uncertainty)
+
+
+def test_bootstrap_resampler_preserves_component_correlations() -> None:
+    base_samples = np.arange(30.0)
+    samples = np.column_stack([base_samples, 2.0 * base_samples + 5.0])
+    data = BootstrapData.from_samples(
+        samples,
+        "ensemble-a",
+        n_bootstrap_samples=20,
+        rng=1234,
+    )
+
+    assert np.allclose(
+        data.bootstrap_samples[:, 1],
+        2.0 * data.bootstrap_samples[:, 0] + 5.0,
+    )
+
+
+def test_bootstrap_resampler_can_be_reused_for_separate_data_points() -> None:
+    samples = np.arange(30.0)
+    resampler = BootstrapResampler(
+        n_samples=samples.shape[0],
+        n_bootstrap_samples=20,
+        rng=1234,
+    )
+
+    first = BootstrapData.from_samples(samples, "ensemble-a", resampler=resampler)
+    second = BootstrapData.from_samples(2.0 * samples + 5.0, "ensemble-a", resampler=resampler)
+
+    assert np.allclose(
+        second.bootstrap_samples,
+        2.0 * first.bootstrap_samples + 5.0,
+    )
 
 
 def test_bootstrap_data_supports_numpy_array_values() -> None:
