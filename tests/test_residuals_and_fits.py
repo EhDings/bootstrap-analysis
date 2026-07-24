@@ -251,6 +251,45 @@ def test_prior_means_override_fresh_initial_guess(monkeypatch) -> None:
     assert captured_initial_guesses[0][1] == pytest.approx(2.0)
 
 
+def test_fit_scan_uses_lm_as_default_minimizer(monkeypatch) -> None:
+    captured_options = []
+
+    def fake_least_squares(residuals, initial_guess, **kwargs):
+        captured_options.append(kwargs)
+        return scipy_optimize_result(initial_guess)
+
+    monkeypatch.setattr(
+        "bootstrap_analysis.fits.scipy.optimize.least_squares",
+        fake_least_squares,
+    )
+
+    fit_scan(make_linear_data(), linear_ansatz, n_parameters=2)
+
+    assert captured_options[0]["method"] == "lm"
+
+
+def test_fit_scan_allows_minimizer_override(monkeypatch) -> None:
+    captured_options = []
+
+    def fake_least_squares(residuals, initial_guess, **kwargs):
+        captured_options.append(kwargs)
+        return scipy_optimize_result(initial_guess)
+
+    monkeypatch.setattr(
+        "bootstrap_analysis.fits.scipy.optimize.least_squares",
+        fake_least_squares,
+    )
+
+    fit_scan(
+        make_linear_data(),
+        linear_ansatz,
+        n_parameters=2,
+        optimizer_options={"method": "trf"},
+    )
+
+    assert captured_options[0]["method"] == "trf"
+
+
 def scipy_optimize_result(parameters):
     from scipy.optimize import OptimizeResult
 
@@ -317,3 +356,24 @@ def test_full_combined_fit_and_direct_combined_fit() -> None:
     assert direct["right_slope"].mean == pytest.approx(full["right_slope"].mean)
     assert full.chi2_function is not None
     assert len(list(full)) == 3
+
+
+def test_combined_fit_scan_uses_lm_as_default_minimizer(monkeypatch) -> None:
+    captured_options = []
+
+    def fake_least_squares(residuals, initial_guess, **kwargs):
+        captured_options.append(kwargs)
+        return scipy_optimize_result(initial_guess)
+
+    monkeypatch.setattr(
+        "bootstrap_analysis.fits.scipy.optimize.least_squares",
+        fake_least_squares,
+    )
+
+    combined_fit_scan(
+        make_combined_data(),
+        {"left": linear_ansatz, "right": shifted_linear_ansatz},
+        n_parameters=3,
+    )
+
+    assert captured_options[0]["method"] == "lm"

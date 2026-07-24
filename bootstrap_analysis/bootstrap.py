@@ -135,6 +135,52 @@ class BootstrapData:
         return _to_scalar_if_possible(np.asarray(self.uncertainty) ** 2)
 
     @property
+    def median(self) -> float | np.ndarray:
+        return self.percentile(50.0)
+
+    def percentile(
+        self,
+        q: float | np.ndarray,
+        *,
+        method: str = "linear",
+    ) -> float | np.ndarray:
+        percentile = np.percentile(
+            self._bootstrap_samples,
+            q,
+            axis=0,
+            method=method,
+        )
+        return _to_scalar_if_possible(percentile)
+
+    def central_interval(
+        self,
+        confidence: float = 0.682689492137,
+        *,
+        method: str = "linear",
+    ) -> tuple[float | np.ndarray, float | np.ndarray]:
+        if not 0.0 < confidence < 1.0:
+            raise ValueError("confidence must lie between zero and one.")
+        tail_probability = 0.5 * (1.0 - confidence)
+        lower = self.percentile(100.0 * tail_probability, method=method)
+        upper = self.percentile(100.0 * (1.0 - tail_probability), method=method)
+        return lower, upper
+
+    def asymmetric_uncertainty(
+        self,
+        confidence: float = 0.682689492137,
+        *,
+        method: str = "linear",
+    ) -> tuple[float | np.ndarray, float | np.ndarray]:
+        lower, upper = self.central_interval(confidence, method=method)
+        median = np.asarray(self.median)
+        lower_uncertainty = median - np.asarray(lower)
+        upper_uncertainty = np.asarray(upper) - median
+        return (
+            _to_scalar_if_possible(lower_uncertainty),
+            _to_scalar_if_possible(upper_uncertainty),
+        )
+
+    @property
     def bootstrap_samples(self) -> np.ndarray:
         return self._bootstrap_samples.copy()
 
@@ -245,7 +291,8 @@ class BootstrapData:
 
     def __repr__(self) -> str:
         if isinstance(self.mean, np.ndarray):
-            return f"BootstrapData(value={np.array([f"{_}" for _ in self])}, sampleset={self._sample_set_ids})"
+            values = np.array([str(value) for value in self])
+            return f"BootstrapData(value={values}, sampleset={self._sample_set_ids})"
         return f"BootstrapData(value={self}, sampleset={self._sample_set_ids})"
 
     def __str__(self) -> str:

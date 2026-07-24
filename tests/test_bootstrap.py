@@ -99,6 +99,15 @@ def test_bootstrap_data_supports_numpy_array_values() -> None:
     assert np.all(np.isfinite(transformed))
 
 
+def test_bootstrap_data_percentile_diagnostics() -> None:
+    data = BootstrapData(2.0, np.array([1.0, 2.0, 3.0]), 1, "ensemble-a")
+
+    assert data.median == pytest.approx(2.0)
+    assert data.percentile(0.0) == pytest.approx(1.0)
+    assert data.central_interval(0.5) == pytest.approx((1.5, 2.5))
+    assert data.asymmetric_uncertainty(0.5) == pytest.approx((0.5, 0.5))
+
+
 def test_direct_arithmetic_between_disjoint_sample_sets_is_rejected() -> None:
     left = BootstrapData(1.0, np.array([0.9, 1.0, 1.1]), 1, "ensemble-a")
     right = BootstrapData(2.0, np.array([1.9, 2.0, 2.1]), 1, "ensemble-b")

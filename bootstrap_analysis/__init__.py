@@ -17,6 +17,15 @@ from bootstrap_analysis.covariance import (
     inverse_cholesky_covariance_matrix,
     inverse_cholesky_covariance_matrix_from_data,
 )
+from bootstrap_analysis.data_sets import BootstrapDataSet
+from bootstrap_analysis.diagnostics import (
+    CovarianceDiagnostics,
+    bin_size_scan,
+    covariance_diagnostics,
+    fit_parameter_correlation_matrix,
+    fit_parameter_covariance_matrix,
+    fit_range_scan,
+)
 from bootstrap_analysis.fits import (
     CombinedFitResult,
     CombinedFitResultWithData,
@@ -36,6 +45,14 @@ from bootstrap_analysis.fits import (
 )
 from bootstrap_analysis.formatting import format_value_with_uncertainty
 from bootstrap_analysis.formatting import parse_value_with_uncertainty
+from bootstrap_analysis.interop import from_pyerrors
+from bootstrap_analysis.plotting import (
+    plot_correlation_matrix,
+    plot_covariance_matrix,
+    plot_data_points,
+    plot_fit_band,
+    plot_fit_result,
+)
 from bootstrap_analysis.priors import GaussianPriors
 from bootstrap_analysis.residuals import (
     Chi2,
@@ -46,9 +63,16 @@ from bootstrap_analysis.residuals import (
     SingleDataSetChi2,
     UncorrelatedChi2Residuals,
 )
+from bootstrap_analysis.serialization import (
+    load_bootstrap_data,
+    load_bootstrap_data_set,
+    save_bootstrap_data,
+    save_bootstrap_data_set,
+)
 
 __all__ = [
     "BootstrapData",
+    "BootstrapDataSet",
     "BootstrapResampler",
     "BootstrapRng",
     "Chi2",
@@ -60,6 +84,7 @@ __all__ = [
     "CombinedFitScanResultWithData",
     "CombinedUncorrelatedChi2Residuals",
     "CorrelatedChi2Residuals",
+    "CovarianceDiagnostics",
     "FitRange",
     "FitResult",
     "FitResultWithData",
@@ -71,6 +96,7 @@ __all__ = [
     "SingleDataSetChi2",
     "UncorrelatedChi2Residuals",
     "bin_samples",
+    "bin_size_scan",
     "cholesky_correlation_matrix",
     "cholesky_correlation_matrix_from_data",
     "cholesky_covariance_matrix",
@@ -78,16 +104,30 @@ __all__ = [
     "combined_fit_scan",
     "correlation_matrix",
     "covariance",
+    "covariance_diagnostics",
     "covariance_matrix",
     "direct_fit",
     "direct_combined_fit",
     "fit_scan",
+    "fit_parameter_correlation_matrix",
+    "fit_parameter_covariance_matrix",
+    "fit_range_scan",
     "format_value_with_uncertainty",
+    "from_pyerrors",
     "full_fit",
     "full_combined_fit",
     "inverse_cholesky_correlation_matrix",
     "inverse_cholesky_correlation_matrix_from_data",
     "inverse_cholesky_covariance_matrix",
     "inverse_cholesky_covariance_matrix_from_data",
+    "load_bootstrap_data",
+    "load_bootstrap_data_set",
     "parse_value_with_uncertainty",
+    "plot_correlation_matrix",
+    "plot_covariance_matrix",
+    "plot_data_points",
+    "plot_fit_band",
+    "plot_fit_result",
+    "save_bootstrap_data",
+    "save_bootstrap_data_set",
 ]

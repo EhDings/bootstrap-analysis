@@ -9,12 +9,15 @@ from bootstrap_analysis import (
     BootstrapData,
     full_fit,
     fit_scan,
+    direct_fit,
     FitScanResult,
     FitResult,
     full_combined_fit,
     combined_fit_scan,
+    direct_combined_fit,
     CombinedFitScanResult,
     CombinedFitResult,
+    FitRange,
 )
 
 
@@ -115,7 +118,7 @@ def main() -> None:
         combined_fit_scal_result,
     )
     print(combined_fit_result)
-    combined_fit_scal_result = combined_fit_scan(
+    combined_fit_result = direct_combined_fit(
         {
             "A": BOOTSTRAP_SAMPLES_CORNELL_A,
             "B": BOOTSTRAP_SAMPLES_SPIN_ORBIT,
@@ -123,14 +126,11 @@ def main() -> None:
         {
             "A": cornell_ansatz,
             "B": spin_orbit_ansatz,
-        }
-    )
-    combined_fit_result = full_combined_fit(
-        {
-            "A": BOOTSTRAP_SAMPLES_CORNELL_A,
-            "B": BOOTSTRAP_SAMPLES_SPIN_ORBIT,
         },
-        combined_fit_scal_result,
+        fit_ranges={
+            "A": FitRange(0.29, 1.11),
+            "B": FitRange(0.29, 1.11),
+        }
     )
     print(combined_fit_result)
 
