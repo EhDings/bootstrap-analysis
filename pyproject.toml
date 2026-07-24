@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bootstrap-analysis"
+version = "0.1.0"
+description = "Bootstrap data analysis tools for lattice-QCD workflows"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy",
+    "scipy",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["bootstrap_analysis*"]
