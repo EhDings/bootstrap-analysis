@@ -34,6 +34,8 @@ class UncorrelatedChi2Residuals:
         self.center_values = np.asarray(self.center_values, dtype=float)
         self.inverse_variances = np.asarray(self.inverse_variances, dtype=float)
         _validate_fit_arrays(self.center_values, self.inverse_variances)
+        self._flat_center_values = self.center_values.reshape(-1)
+        self._sqrt_inverse_variances = np.sqrt(self.inverse_variances).reshape(-1)
         _validate_n_parameters(self.n_parameters)
         if self.t1 is None:
             self.t1 = float(np.min(self.coordinates))
@@ -42,7 +44,7 @@ class UncorrelatedChi2Residuals:
 
     @property
     def n_data_points(self) -> int:
-        return self.center_values.size
+        return self._flat_center_values.size
 
     @property
     def n_priors(self) -> int:
@@ -57,7 +59,7 @@ class UncorrelatedChi2Residuals:
             np.asarray(self.ansatz(parameters, self.coordinates), dtype=float)
             - self.center_values
         ).reshape(-1)
-        residuals = residuals * np.sqrt(self.inverse_variances).reshape(-1)
+        residuals = residuals * self._sqrt_inverse_variances
         return _append_prior_residuals(residuals, self.priors, parameters)
 
 
@@ -78,6 +80,7 @@ class CorrelatedChi2Residuals:
     def __post_init__(self) -> None:
         self.coordinates = np.asarray(self.coordinates)
         self.center_values = np.asarray(self.center_values, dtype=float).reshape(-1)
+        self._flat_center_values = self.center_values
         self.inverse_cholesky_covariance = np.asarray(
             self.inverse_cholesky_covariance,
             dtype=float,
@@ -94,7 +97,7 @@ class CorrelatedChi2Residuals:
 
     @property
     def n_data_points(self) -> int:
-        return self.center_values.size
+        return self._flat_center_values.size
 
     @property
     def n_priors(self) -> int:
@@ -106,8 +109,11 @@ class CorrelatedChi2Residuals:
 
     def __call__(self, parameters: Sequence[float] | np.ndarray) -> np.ndarray:
         residuals = (
-            np.asarray(self.ansatz(parameters, self.coordinates), dtype=float).reshape(-1)
-            - self.center_values
+            np.asarray(
+                self.ansatz(parameters, self.coordinates),
+                dtype=float,
+            ).reshape(-1)
+            - self._flat_center_values
         )
         residuals = self.inverse_cholesky_covariance @ residuals
         return _append_prior_residuals(residuals, self.priors, parameters)
@@ -130,11 +136,44 @@ class CombinedUncorrelatedChi2Residuals:
         _validate_mapping_keys(self.ansaetze, self.coordinates, self.center_values)
         _validate_mapping_keys(self.ansaetze, self.inverse_variances)
         _validate_n_parameters(self.n_parameters)
+        self.ansaetze = dict(self.ansaetze)
+        self.coordinates = {
+            key: np.asarray(self.coordinates[key])
+            for key in self.ansaetze
+        }
+        self.center_values = {
+            key: np.asarray(self.center_values[key], dtype=float).reshape(-1)
+            for key in self.ansaetze
+        }
+        self.inverse_variances = {
+            key: np.asarray(self.inverse_variances[key], dtype=float).reshape(-1)
+            for key in self.ansaetze
+        }
+        for key in self.ansaetze:
+            _validate_fit_arrays(self.center_values[key], self.inverse_variances[key])
+        self._keys = tuple(self.ansaetze)
+        self._slices = _combined_slices(self.center_values, self._keys)
+        self._n_data_points = sum(
+            current_slice.stop - current_slice.start
+            for current_slice in self._slices.values()
+        )
+        self._flat_center_values = _flatten_keyed_arrays(
+            self.center_values,
+            self._keys,
+            self._n_data_points,
+        )
+        self._sqrt_inverse_variances = np.sqrt(
+            _flatten_keyed_arrays(
+                self.inverse_variances,
+                self._keys,
+                self._n_data_points,
+            )
+        )
         self.fit_ranges = _normalize_fit_ranges(self.coordinates, self.fit_ranges)
 
     @property
     def n_data_points(self) -> int:
-        return sum(np.asarray(values).size for values in self.center_values.values())
+        return self._n_data_points
 
     @property
     def n_priors(self) -> int:
@@ -145,20 +184,18 @@ class CombinedUncorrelatedChi2Residuals:
         return self.n_data_points + self.n_priors - self.n_parameters
 
     def __call__(self, parameters: Sequence[float] | np.ndarray) -> np.ndarray:
-        residuals = []
-        for key, ansatz in self.ansaetze.items():
-            center_values = np.asarray(self.center_values[key], dtype=float).reshape(-1)
-            inverse_variances = np.asarray(
-                self.inverse_variances[key],
-                dtype=float,
-            ).reshape(-1)
-            _validate_fit_arrays(center_values, inverse_variances)
-            values = np.asarray(
-                ansatz(parameters, self.coordinates[key]),
-                dtype=float,
-            ).reshape(-1)
-            residuals.append((values - center_values) * np.sqrt(inverse_variances))
-        return _append_prior_residuals(np.concatenate(residuals), self.priors, parameters)
+        residuals = _combined_model_values(
+            self.ansaetze,
+            self.coordinates,
+            parameters,
+            self._keys,
+            self._slices,
+            self._n_data_points,
+        )
+        residuals = (
+            residuals - self._flat_center_values
+        ) * self._sqrt_inverse_variances
+        return _append_prior_residuals(residuals, self.priors, parameters)
 
 
 @dataclass
@@ -177,6 +214,28 @@ class CombinedCorrelatedChi2Residuals:
     def __post_init__(self) -> None:
         _validate_mapping_keys(self.ansaetze, self.coordinates, self.center_values)
         _validate_n_parameters(self.n_parameters)
+        self.ansaetze = dict(self.ansaetze)
+        self.coordinates = {
+            key: np.asarray(self.coordinates[key])
+            for key in self.ansaetze
+        }
+        self.center_values = {
+            key: np.asarray(self.center_values[key], dtype=float).reshape(-1)
+            for key in self.ansaetze
+        }
+        for values in self.center_values.values():
+            _validate_center_values(values)
+        self._keys = tuple(self.ansaetze)
+        self._slices = _combined_slices(self.center_values, self._keys)
+        self._n_data_points = sum(
+            current_slice.stop - current_slice.start
+            for current_slice in self._slices.values()
+        )
+        self._flat_center_values = _flatten_keyed_arrays(
+            self.center_values,
+            self._keys,
+            self._n_data_points,
+        )
         self.fit_ranges = _normalize_fit_ranges(self.coordinates, self.fit_ranges)
         self.inverse_cholesky_covariance = np.asarray(
             self.inverse_cholesky_covariance,
@@ -189,7 +248,7 @@ class CombinedCorrelatedChi2Residuals:
 
     @property
     def n_data_points(self) -> int:
-        return sum(np.asarray(values).size for values in self.center_values.values())
+        return self._n_data_points
 
     @property
     def n_priors(self) -> int:
@@ -200,12 +259,15 @@ class CombinedCorrelatedChi2Residuals:
         return self.n_data_points + self.n_priors - self.n_parameters
 
     def __call__(self, parameters: Sequence[float] | np.ndarray) -> np.ndarray:
-        residuals = _combined_raw_residuals(
+        residuals = _combined_model_values(
             self.ansaetze,
             self.coordinates,
-            self.center_values,
             parameters,
+            self._keys,
+            self._slices,
+            self._n_data_points,
         )
+        residuals = residuals - self._flat_center_values
         residuals = self.inverse_cholesky_covariance @ residuals
         return _append_prior_residuals(residuals, self.priors, parameters)
 
@@ -353,22 +415,83 @@ def _combined_raw_residuals(
     residuals = []
     for key, ansatz in ansaetze.items():
         current_center_values = np.asarray(center_values[key], dtype=float).reshape(-1)
-        values = np.asarray(ansatz(parameters, coordinates[key]), dtype=float).reshape(-1)
+        values = np.asarray(
+            ansatz(parameters, coordinates[key]),
+            dtype=float,
+        ).reshape(-1)
         if values.shape != current_center_values.shape:
             raise ValueError("ansatz output shape must match center values.")
         residuals.append(values - current_center_values)
     return np.concatenate(residuals)
 
 
-def _validate_fit_arrays(center_values: np.ndarray, inverse_variances: np.ndarray) -> None:
+def _combined_model_values(
+    ansaetze: Mapping[object, Ansatz],
+    coordinates: Mapping[object, np.ndarray],
+    parameters: Sequence[float] | np.ndarray,
+    keys: tuple[object, ...],
+    slices: Mapping[object, slice],
+    n_data_points: int,
+) -> np.ndarray:
+    values = np.empty(n_data_points, dtype=float)
+    for key in keys:
+        current_values = np.asarray(
+            ansaetze[key](parameters, coordinates[key]),
+            dtype=float,
+        ).reshape(-1)
+        current_slice = slices[key]
+        if current_values.size != current_slice.stop - current_slice.start:
+            raise ValueError("ansatz output shape must match center values.")
+        values[current_slice] = current_values
+    return values
+
+
+def _combined_slices(
+    values: Mapping[object, np.ndarray],
+    keys: tuple[object, ...],
+) -> dict[object, slice]:
+    slices = {}
+    start = 0
+    for key in keys:
+        stop = start + values[key].size
+        slices[key] = slice(start, stop)
+        start = stop
+    return slices
+
+
+def _flatten_keyed_arrays(
+    values: Mapping[object, np.ndarray],
+    keys: tuple[object, ...],
+    n_values: int,
+) -> np.ndarray:
+    flat_values = np.empty(n_values, dtype=float)
+    start = 0
+    for key in keys:
+        current_values = values[key].reshape(-1)
+        stop = start + current_values.size
+        flat_values[start:stop] = current_values
+        start = stop
+    return flat_values
+
+
+def _validate_fit_arrays(
+    center_values: np.ndarray,
+    inverse_variances: np.ndarray,
+) -> None:
     if center_values.shape != inverse_variances.shape:
-        raise ValueError("center_values and inverse_variances must have the same shape.")
-    if not np.all(np.isfinite(center_values)):
-        raise ValueError("center_values must be finite.")
+        raise ValueError(
+            "center_values and inverse_variances must have the same shape."
+        )
+    _validate_center_values(center_values)
     if not np.all(np.isfinite(inverse_variances)):
         raise ValueError("inverse_variances must be finite.")
     if np.any(inverse_variances <= 0.0):
         raise ValueError("inverse_variances must be positive.")
+
+
+def _validate_center_values(center_values: np.ndarray) -> None:
+    if not np.all(np.isfinite(center_values)):
+        raise ValueError("center_values must be finite.")
 
 
 def _validate_inverse_cholesky(matrix: np.ndarray, n_values: int) -> None:

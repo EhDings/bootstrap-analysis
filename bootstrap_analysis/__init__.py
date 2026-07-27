@@ -3,6 +3,7 @@
 from bootstrap_analysis.binning import bin_samples
 from bootstrap_analysis.bootstrap import BootstrapData, BootstrapResampler, BootstrapRng
 from bootstrap_analysis.covariance import (
+    DataCovariance,
     MatrixRegularization,
     RegularizationMethod,
     cholesky_correlation_matrix,
@@ -85,6 +86,7 @@ __all__ = [
     "CombinedUncorrelatedChi2Residuals",
     "CorrelatedChi2Residuals",
     "CovarianceDiagnostics",
+    "DataCovariance",
     "FitRange",
     "FitResult",
     "FitResultWithData",

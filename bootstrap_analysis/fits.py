@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -11,6 +10,7 @@ import numpy as np
 import scipy.optimize
 
 from bootstrap_analysis.bootstrap import BootstrapData
+from bootstrap_analysis.covariance import DataCovariance
 from bootstrap_analysis.covariance import MatrixRegularization
 from bootstrap_analysis.covariance import covariance_matrix
 from bootstrap_analysis.covariance import inverse_cholesky_covariance_matrix
@@ -459,7 +459,7 @@ def fit_scan(
     parameter_labels: Mapping[int, object] | None = None,
     regularization: MatrixRegularization | None = None,
     condition_number_threshold: float = 1.0e13,
-    covariance: np.ndarray | None = None,
+    covariance: np.ndarray | DataCovariance | None = None,
     with_data: bool = False,
     use_prior_means_as_initial_guess: bool = True,
     max_inferred_parameters: int = 200,
@@ -468,7 +468,10 @@ def fit_scan(
     """Fit central values and return a scan result."""
     ordered_data, selected_indices = _select_data(data, fit_range)
     coordinates = np.asarray(list(ordered_data.keys()))
-    center_values = np.asarray([value.mean for value in ordered_data.values()], dtype=float)
+    center_values = np.asarray(
+        [value.mean for value in ordered_data.values()],
+        dtype=float,
+    )
     inverse_variances = np.asarray(
         [1.0 / float(value.variance) for value in ordered_data.values()],
         dtype=float,
@@ -500,14 +503,38 @@ def fit_scan(
     )
     residuals = uncorrelated_residuals
     current_initial_guess = initial_guess
+    selected_covariance = None
 
     if correlated:
-        selected_covariance = _selected_covariance_matrix(
-            data,
-            ordered_data,
-            selected_indices,
-            covariance,
-        )
+        if isinstance(covariance, DataCovariance):
+            inverse_cholesky_covariance = (
+                _selected_inverse_cholesky_covariance_matrix(
+                    data,
+                    ordered_data,
+                    selected_indices,
+                    covariance,
+                    regularization,
+                    condition_number_threshold,
+                )
+            )
+            selected_covariance = _selected_covariance_matrix(
+                data,
+                ordered_data,
+                selected_indices,
+                covariance,
+            )
+        else:
+            selected_covariance = _selected_covariance_matrix(
+                data,
+                ordered_data,
+                selected_indices,
+                covariance,
+            )
+            inverse_cholesky_covariance = inverse_cholesky_covariance_matrix(
+                selected_covariance,
+                regularization=regularization,
+                condition_number_threshold=condition_number_threshold,
+            )
         uncorrelated_result = scipy.optimize.least_squares(
             uncorrelated_residuals,
             current_initial_guess,
@@ -519,11 +546,7 @@ def fit_scan(
             ansatz=ansatz,
             coordinates=coordinates,
             center_values=center_values,
-            inverse_cholesky_covariance=inverse_cholesky_covariance_matrix(
-                selected_covariance,
-                regularization=regularization,
-                condition_number_threshold=condition_number_threshold,
-            ),
+            inverse_cholesky_covariance=inverse_cholesky_covariance,
             n_parameters=n_parameters,
             parameter_labels=parameter_labels,
             priors=priors,
@@ -678,7 +701,7 @@ def direct_fit(
     parameter_labels: Mapping[int, object] | None = None,
     regularization: MatrixRegularization | None = None,
     condition_number_threshold: float = 1.0e13,
-    covariance: np.ndarray | None = None,
+    covariance: np.ndarray | DataCovariance | None = None,
     with_data: bool = False,
     use_prior_means_as_initial_guess: bool = True,
     max_inferred_parameters: int = 50,
@@ -722,7 +745,7 @@ def combined_fit_scan(
     parameter_labels: Mapping[int, object] | None = None,
     regularization: MatrixRegularization | None = None,
     condition_number_threshold: float = 1.0e13,
-    covariance: np.ndarray | None = None,
+    covariance: np.ndarray | DataCovariance | None = None,
     with_data: bool = False,
     use_prior_means_as_initial_guess: bool = True,
     max_inferred_parameters: int = 200,
@@ -765,12 +788,35 @@ def combined_fit_scan(
     selected_covariance = None
 
     if correlated:
-        selected_covariance = _selected_combined_covariance_matrix(
-            data,
-            selected_data,
-            selected_indices,
-            covariance,
-        )
+        if isinstance(covariance, DataCovariance):
+            inverse_cholesky_covariance = (
+                _selected_combined_inverse_cholesky_covariance_matrix(
+                    data,
+                    selected_data,
+                    selected_indices,
+                    covariance,
+                    regularization,
+                    condition_number_threshold,
+                )
+            )
+            selected_covariance = _selected_combined_covariance_matrix(
+                data,
+                selected_data,
+                selected_indices,
+                covariance,
+            )
+        else:
+            selected_covariance = _selected_combined_covariance_matrix(
+                data,
+                selected_data,
+                selected_indices,
+                covariance,
+            )
+            inverse_cholesky_covariance = inverse_cholesky_covariance_matrix(
+                selected_covariance,
+                regularization=regularization,
+                condition_number_threshold=condition_number_threshold,
+            )
         uncorrelated_result = scipy.optimize.least_squares(
             uncorrelated_residuals,
             current_initial_guess,
@@ -782,11 +828,7 @@ def combined_fit_scan(
             ansaetze=ordered_ansaetze,
             coordinates=coordinates,
             center_values=center_values,
-            inverse_cholesky_covariance=inverse_cholesky_covariance_matrix(
-                selected_covariance,
-                regularization=regularization,
-                condition_number_threshold=condition_number_threshold,
-            ),
+            inverse_cholesky_covariance=inverse_cholesky_covariance,
             n_parameters=n_parameters,
             parameter_labels=parameter_labels,
             priors=priors,
@@ -914,7 +956,7 @@ def direct_combined_fit(
     parameter_labels: Mapping[int, object] | None = None,
     regularization: MatrixRegularization | None = None,
     condition_number_threshold: float = 1.0e13,
-    covariance: np.ndarray | None = None,
+    covariance: np.ndarray | DataCovariance | None = None,
     with_data: bool = False,
     use_prior_means_as_initial_guess: bool = True,
     max_inferred_parameters: int = 200,
@@ -1036,13 +1078,32 @@ def _residuals_with_center_values(
 ):
     if scan_result.chi2_function is None:
         raise ValueError("scan_result must contain a chi2_function.")
-    residuals = copy.copy(scan_result.chi2_function.residuals)
-    residuals.center_values = np.asarray(center_values, dtype=float)
+    residuals = scan_result.chi2_function.residuals
     if isinstance(residuals, CorrelatedChi2Residuals):
         if inverse_cholesky_covariance is None:
             raise ValueError("inverse_cholesky_covariance is required.")
-        residuals.inverse_cholesky_covariance = inverse_cholesky_covariance
-    return residuals
+        return CorrelatedChi2Residuals(
+            ansatz=residuals.ansatz,
+            coordinates=residuals.coordinates,
+            center_values=center_values,
+            inverse_cholesky_covariance=inverse_cholesky_covariance,
+            n_parameters=residuals.n_parameters,
+            parameter_labels=residuals.parameter_labels,
+            priors=residuals.priors,
+            t1=residuals.t1,
+            t2=residuals.t2,
+        )
+    return UncorrelatedChi2Residuals(
+        ansatz=residuals.ansatz,
+        coordinates=residuals.coordinates,
+        center_values=center_values,
+        inverse_variances=residuals.inverse_variances,
+        n_parameters=residuals.n_parameters,
+        parameter_labels=residuals.parameter_labels,
+        priors=residuals.priors,
+        t1=residuals.t1,
+        t2=residuals.t2,
+    )
 
 
 def _fit_combined_replica(
@@ -1074,16 +1135,30 @@ def _combined_residuals_with_center_values(
 ):
     if scan_result.chi2_function is None:
         raise ValueError("scan_result must contain a chi2_function.")
-    residuals = copy.copy(scan_result.chi2_function.residuals)
-    residuals.center_values = {
-        key: np.asarray(values, dtype=float)
-        for key, values in center_values.items()
-    }
+    residuals = scan_result.chi2_function.residuals
     if isinstance(residuals, CombinedCorrelatedChi2Residuals):
         if inverse_cholesky_covariance is None:
             raise ValueError("inverse_cholesky_covariance is required.")
-        residuals.inverse_cholesky_covariance = inverse_cholesky_covariance
-    return residuals
+        return CombinedCorrelatedChi2Residuals(
+            ansaetze=residuals.ansaetze,
+            coordinates=residuals.coordinates,
+            center_values=center_values,
+            inverse_cholesky_covariance=inverse_cholesky_covariance,
+            n_parameters=residuals.n_parameters,
+            parameter_labels=residuals.parameter_labels,
+            priors=residuals.priors,
+            fit_ranges=residuals.fit_ranges,
+        )
+    return CombinedUncorrelatedChi2Residuals(
+        ansaetze=residuals.ansaetze,
+        coordinates=residuals.coordinates,
+        center_values=center_values,
+        inverse_variances=residuals.inverse_variances,
+        n_parameters=residuals.n_parameters,
+        parameter_labels=residuals.parameter_labels,
+        priors=residuals.priors,
+        fit_ranges=residuals.fit_ranges,
+    )
 
 
 def _combined_initial_guess_and_parameter_count(
@@ -1121,7 +1196,10 @@ def _combined_ansatz(ansaetze: AnsatzMap):
     return ansatz
 
 
-def _validate_combined_keys(data: CombinedBootstrapDataMap, ansaetze: AnsatzMap) -> None:
+def _validate_combined_keys(
+    data: CombinedBootstrapDataMap,
+    ansaetze: AnsatzMap,
+) -> None:
     if not data:
         raise ValueError("data must not be empty.")
     if set(data) != set(ansaetze):
@@ -1217,10 +1295,20 @@ def _selected_combined_covariance_matrix(
     data: CombinedBootstrapDataMap,
     selected_data: CombinedBootstrapDataMap,
     selected_indices: np.ndarray,
-    covariance: np.ndarray | None,
+    covariance: np.ndarray | DataCovariance | None,
 ) -> np.ndarray:
     if covariance is None:
         return covariance_matrix(_flatten_combined_data(selected_data))
+    if isinstance(covariance, DataCovariance):
+        n_selected_points = len(_flatten_combined_data(selected_data))
+        if covariance.n_data_points == n_selected_points:
+            return covariance.covariance_matrix()
+        n_data_points = len(_flatten_combined_data(data))
+        if covariance.n_data_points != n_data_points:
+            raise ValueError(
+                "covariance must match either all data points or selected data points."
+            )
+        return covariance.covariance_matrix(selected_indices)
     covariance = np.asarray(covariance, dtype=float)
     n_selected_points = len(_flatten_combined_data(selected_data))
     if covariance.shape == (n_selected_points, n_selected_points):
@@ -1233,6 +1321,32 @@ def _selected_combined_covariance_matrix(
     return covariance[np.ix_(selected_indices, selected_indices)]
 
 
+def _selected_combined_inverse_cholesky_covariance_matrix(
+    data: CombinedBootstrapDataMap,
+    selected_data: CombinedBootstrapDataMap,
+    selected_indices: np.ndarray,
+    covariance: DataCovariance,
+    regularization: MatrixRegularization | None,
+    condition_number_threshold: float,
+) -> np.ndarray:
+    n_selected_points = len(_flatten_combined_data(selected_data))
+    if covariance.n_data_points == n_selected_points:
+        mask = None
+    else:
+        n_data_points = len(_flatten_combined_data(data))
+        if covariance.n_data_points != n_data_points:
+            raise ValueError(
+                "covariance must match either all data points or selected "
+                "data points."
+            )
+        mask = selected_indices
+    return covariance.inverse_cholesky_covariance_matrix(
+        mask,
+        regularization=regularization,
+        condition_number_threshold=condition_number_threshold,
+    )
+
+
 def _flatten_combined_data(data: CombinedBootstrapDataMap) -> list[BootstrapData]:
     return [
         value
@@ -1243,7 +1357,10 @@ def _flatten_combined_data(data: CombinedBootstrapDataMap) -> list[BootstrapData
 
 def _flatten_mapping_values(values: Mapping[DataSetKey, np.ndarray]) -> np.ndarray:
     return np.concatenate(
-        [np.asarray(current_values, dtype=float).reshape(-1) for current_values in values.values()]
+        [
+            np.asarray(current_values, dtype=float).reshape(-1)
+            for current_values in values.values()
+        ]
     )
 
 
@@ -1274,10 +1391,19 @@ def _selected_covariance_matrix(
     data: Mapping[float | int, BootstrapData],
     selected_data: Mapping[float | int, BootstrapData],
     selected_indices: np.ndarray,
-    covariance: np.ndarray | None,
+    covariance: np.ndarray | DataCovariance | None,
 ) -> np.ndarray:
     if covariance is None:
         return covariance_matrix(list(selected_data.values()))
+    if isinstance(covariance, DataCovariance):
+        if covariance.n_data_points == len(selected_data):
+            return covariance.covariance_matrix()
+        n_data_points = len(data)
+        if covariance.n_data_points != n_data_points:
+            raise ValueError(
+                "covariance must match either all data points or selected data points."
+            )
+        return covariance.covariance_matrix(selected_indices)
     covariance = np.asarray(covariance, dtype=float)
     n_data_points = len(data)
     if covariance.shape == (len(selected_data), len(selected_data)):
@@ -1287,6 +1413,31 @@ def _selected_covariance_matrix(
             "covariance must match either all data points or selected data points."
         )
     return covariance[np.ix_(selected_indices, selected_indices)]
+
+
+def _selected_inverse_cholesky_covariance_matrix(
+    data: Mapping[float | int, BootstrapData],
+    selected_data: Mapping[float | int, BootstrapData],
+    selected_indices: np.ndarray,
+    covariance: DataCovariance,
+    regularization: MatrixRegularization | None,
+    condition_number_threshold: float,
+) -> np.ndarray:
+    if covariance.n_data_points == len(selected_data):
+        mask = None
+    else:
+        n_data_points = len(data)
+        if covariance.n_data_points != n_data_points:
+            raise ValueError(
+                "covariance must match either all data points or selected "
+                "data points."
+            )
+        mask = selected_indices
+    return covariance.inverse_cholesky_covariance_matrix(
+        mask,
+        regularization=regularization,
+        condition_number_threshold=condition_number_threshold,
+    )
 
 
 def _validate_optional_mapping_keys(
@@ -1308,7 +1459,9 @@ def _fit_range_from_coordinates(
     if fit_range is not None:
         return fit_range
     return FitRange(
-        lower=coordinates[0].item() if hasattr(coordinates[0], "item") else coordinates[0],
+        lower=coordinates[0].item()
+        if hasattr(coordinates[0], "item")
+        else coordinates[0],
         upper=coordinates[-1].item()
         if hasattr(coordinates[-1], "item")
         else coordinates[-1],

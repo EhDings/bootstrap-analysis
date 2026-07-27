@@ -37,6 +37,153 @@ class MatrixRegularization:
             raise ValueError("n_eigenvalues must be positive or None.")
 
 
+@dataclass(frozen=True)
+class DataCovariance:
+    """Covariance representation storing correlations and uncertainties."""
+
+    correlation: np.ndarray
+    uncertainties: np.ndarray
+
+    def __init__(
+        self,
+        correlation: np.ndarray,
+        uncertainties: np.ndarray,
+    ) -> None:
+        correlation_values = _normalize_correlation_diagonal(
+            _validate_square_matrix(correlation)
+        )
+        uncertainty_values = _validate_uncertainties(uncertainties)
+        if correlation_values.shape[0] != uncertainty_values.shape[0]:
+            raise ValueError("uncertainties must match the correlation matrix size.")
+        object.__setattr__(self, "correlation", correlation_values.copy())
+        object.__setattr__(self, "uncertainties", uncertainty_values.copy())
+
+    @classmethod
+    def from_covariance(cls, covariance_values: np.ndarray) -> "DataCovariance":
+        """Build from a covariance matrix."""
+        correlation_values, uncertainties = _covariance_to_correlation(
+            covariance_values
+        )
+        return cls(correlation_values, uncertainties)
+
+    @classmethod
+    def from_data(
+        cls,
+        data: list[BootstrapData] | tuple[BootstrapData, ...],
+        *,
+        block_labels: list[object] | tuple[object, ...] | None = None,
+    ) -> "DataCovariance":
+        """Compute scalar-data covariance and store its correlation form."""
+        return cls.from_covariance(covariance_matrix(data, block_labels=block_labels))
+
+    @property
+    def n_data_points(self) -> int:
+        return self.uncertainties.shape[0]
+
+    def covariance_element(self, row: int, col: int) -> float:
+        """Return one covariance matrix element."""
+        return float(
+            self.correlation[row, col]
+            * self.uncertainties[row]
+            * self.uncertainties[col]
+        )
+
+    def covariance_matrix(
+        self,
+        mask: np.ndarray | list[int] | tuple[int, ...] | None = None,
+        *,
+        regularization: MatrixRegularization | None = None,
+    ) -> np.ndarray:
+        """Return the full or masked covariance matrix."""
+        correlation_values, uncertainties = self._selected_correlation_and_errors(mask)
+        matrix = (
+            correlation_values
+            * uncertainties[:, np.newaxis]
+            * uncertainties[np.newaxis, :]
+        )
+        return regularize_symmetric_matrix(matrix, regularization)
+
+    def correlation_matrix(
+        self,
+        mask: np.ndarray | list[int] | tuple[int, ...] | None = None,
+        *,
+        regularization: MatrixRegularization | None = None,
+    ) -> np.ndarray:
+        """Return the full or masked correlation matrix."""
+        correlation_values, _ = self._selected_correlation_and_errors(mask)
+        return regularize_symmetric_matrix(correlation_values, regularization)
+
+    def cholesky_covariance_matrix(
+        self,
+        mask: np.ndarray | list[int] | tuple[int, ...] | None = None,
+        *,
+        regularization: MatrixRegularization | None = None,
+        condition_number_threshold: float = 1.0e13,
+    ) -> np.ndarray:
+        """Return the Cholesky factor of the full or masked covariance matrix."""
+        return cholesky_covariance_matrix(
+            self.covariance_matrix(mask),
+            regularization=regularization,
+            condition_number_threshold=condition_number_threshold,
+        )
+
+    def cholesky_correlation_matrix(
+        self,
+        mask: np.ndarray | list[int] | tuple[int, ...] | None = None,
+        *,
+        regularization: MatrixRegularization | None = None,
+        condition_number_threshold: float = 1.0e13,
+    ) -> np.ndarray:
+        """Return the Cholesky factor of the full or masked correlation matrix."""
+        return cholesky_correlation_matrix(
+            self.correlation_matrix(mask),
+            regularization=regularization,
+            condition_number_threshold=condition_number_threshold,
+        )
+
+    def inverse_cholesky_covariance_matrix(
+        self,
+        mask: np.ndarray | list[int] | tuple[int, ...] | None = None,
+        *,
+        regularization: MatrixRegularization | None = None,
+        condition_number_threshold: float = 1.0e13,
+    ) -> np.ndarray:
+        """Return the covariance whitening matrix for the full or masked data."""
+        correlation_values, uncertainties = self._selected_correlation_and_errors(mask)
+        return inverse_cholesky_covariance_matrix(
+            correlation_values=correlation_values,
+            uncertainties=uncertainties,
+            regularization=regularization,
+            condition_number_threshold=condition_number_threshold,
+        )
+
+    def inverse_cholesky_correlation_matrix(
+        self,
+        mask: np.ndarray | list[int] | tuple[int, ...] | None = None,
+        *,
+        regularization: MatrixRegularization | None = None,
+        condition_number_threshold: float = 1.0e13,
+    ) -> np.ndarray:
+        """Return the inverse Cholesky factor of the full or masked correlation."""
+        return inverse_cholesky_correlation_matrix(
+            self.correlation_matrix(mask),
+            regularization=regularization,
+            condition_number_threshold=condition_number_threshold,
+        )
+
+    def _selected_correlation_and_errors(
+        self,
+        mask: np.ndarray | list[int] | tuple[int, ...] | None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        selected_indices = _normalize_selection(mask, self.n_data_points)
+        if selected_indices is None:
+            return self.correlation, self.uncertainties
+        return (
+            self.correlation[np.ix_(selected_indices, selected_indices)],
+            self.uncertainties[selected_indices],
+        )
+
+
 def covariance(left: BootstrapData, right: BootstrapData) -> float | np.ndarray:
     """Return the bootstrap covariance of two scalar or array quantities."""
     if set(left.sample_set_ids).isdisjoint(right.sample_set_ids):
@@ -298,9 +445,13 @@ def _require_no_cholesky_inputs(
     uncertainties: np.ndarray | None,
 ) -> None:
     if correlation_values is not None:
-        raise ValueError("covariance_values cannot be combined with correlation_values.")
+        raise ValueError(
+            "covariance_values cannot be combined with correlation_values."
+        )
     if cholesky_covariance is not None:
-        raise ValueError("covariance_values cannot be combined with cholesky_covariance.")
+        raise ValueError(
+            "covariance_values cannot be combined with cholesky_covariance."
+        )
     if cholesky_correlation is not None:
         raise ValueError(
             "covariance_values cannot be combined with cholesky_correlation."
@@ -309,7 +460,9 @@ def _require_no_cholesky_inputs(
         raise ValueError("covariance_values cannot be combined with uncertainties.")
 
 
-def _covariance_to_correlation(covariance_values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _covariance_to_correlation(
+    covariance_values: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
     covariance_values = _validate_square_matrix(covariance_values)
     covariance_values = 0.5 * (covariance_values + covariance_values.T)
     variances = np.diag(covariance_values)
@@ -362,6 +515,27 @@ def _validate_uncertainties(uncertainties: np.ndarray | None) -> np.ndarray:
     return uncertainties
 
 
+def _normalize_selection(
+    selection: np.ndarray | list[int] | tuple[int, ...] | None,
+    size: int,
+) -> np.ndarray | None:
+    if selection is None:
+        return None
+    indices = np.asarray(selection)
+    if indices.ndim != 1:
+        raise ValueError("mask must be one-dimensional.")
+    if indices.dtype == bool:
+        if indices.shape[0] != size:
+            raise ValueError("boolean mask must match covariance size.")
+        return np.flatnonzero(indices)
+    if not np.issubdtype(indices.dtype, np.integer):
+        raise TypeError("mask must contain integer indices or boolean values.")
+    indices = indices.astype(int, copy=False)
+    if np.any(indices < 0) or np.any(indices >= size):
+        raise ValueError("mask indices are out of bounds.")
+    return indices
+
+
 def _normalize_correlation_diagonal(matrix: np.ndarray) -> np.ndarray:
     diagonal = np.diag(matrix)
     if np.any(diagonal <= 0.0):
@@ -400,7 +574,9 @@ def _bin_size_by_sample_set(value: BootstrapData) -> dict[str, int]:
     return {sample_set_id: value.bin_size for sample_set_id in value.sample_set_ids}
 
 
-def _validate_scalar_data(data: list[BootstrapData] | tuple[BootstrapData, ...]) -> None:
+def _validate_scalar_data(
+    data: list[BootstrapData] | tuple[BootstrapData, ...],
+) -> None:
     if not data:
         raise ValueError("data must not be empty.")
     if not all(isinstance(value, BootstrapData) for value in data):
